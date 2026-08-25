@@ -709,6 +709,17 @@ def effective_dimensions(stream: dict[str, Any]) -> tuple[int, int]:
     return (height, width) if int(round(abs(stream_rotation(stream)))) % 180 == 90 else (width, height)
 
 
+def sample_aspect_ratio(stream: dict[str, Any]) -> Fraction | None:
+    value = stream.get("sample_aspect_ratio")
+    if value is None:
+        return None
+    try:
+        ratio = Fraction(str(value).replace(":", "/"))
+    except (ValueError, ZeroDivisionError):
+        return None
+    return ratio if ratio > 0 else None
+
+
 def capture_date(metadata: dict[str, Any], kind: str) -> str | None:
     keys = (
         IMAGE_DATE_TAGS
@@ -792,6 +803,7 @@ def compare_video_probes(
     target_probe: dict[str, Any],
     mode: str,
     expected_dimensions: tuple[int, int] | None = None,
+    require_square_pixels: bool = False,
 ) -> list[str]:
     errors: list[str] = []
     source_streams = list(source_probe.get("streams", []))
@@ -830,7 +842,12 @@ def compare_video_probes(
                 errors.append(
                     f"Video dimensions differ: expected {dimensions}, got {target_dimensions}"
                 )
-            elif mode == "verify" and (source_dimensions[0] > source_dimensions[1]) != (
+            if mode == "hevc" and require_square_pixels and sample_aspect_ratio(target) != 1:
+                errors.append(
+                    "Video sample aspect ratio is not square: "
+                    f"{target.get('sample_aspect_ratio', 'unknown')}"
+                )
+            if mode == "verify" and (source_dimensions[0] > source_dimensions[1]) != (
                 target_dimensions[0] > target_dimensions[1]
             ):
                 errors.append(
@@ -888,6 +905,7 @@ def compare_metadata(
     overrides: Overrides,
     mode: str,
     expected_dimensions: tuple[int, int] | None = None,
+    require_square_pixels: bool = False,
 ) -> list[str]:
     errors: list[str] = []
     kind = media_kind(source)
@@ -975,6 +993,7 @@ def compare_metadata(
                     target_probe,
                     mode,
                     expected_dimensions=expected_dimensions,
+                    require_square_pixels=require_square_pixels,
                 )
             )
         if mode in {"hevc", "remux"} and mp4_layout(target).faststart is not True:
@@ -1029,6 +1048,7 @@ def verify_files(
         overrides or Overrides(),
         resolved_mode,
         expected_dimensions=expected_dimensions,
+        require_square_pixels=resolved_mode == "hevc" and max_long_edge is not None,
     )
     if errors:
         raise MediaError("Verification failed:\n  - " + "\n  - ".join(errors))
@@ -1224,10 +1244,17 @@ def expected_hevc_dimensions(
     width, height = effective_dimensions(source_stream)
     if width <= 0 or height <= 0:
         raise MediaError("Could not determine source video dimensions.")
-    if max_long_edge is None or max(width, height) <= max_long_edge:
+    if max_long_edge is None:
         return width, height
-    scale = max_long_edge / max(width, height)
-    return tuple(max(2, math.floor(value * scale / 2) * 2) for value in (width, height))
+    ratio = sample_aspect_ratio(source_stream) or Fraction(1)
+    rotated = int(round(abs(stream_rotation(source_stream)))) % 180 == 90
+    display_width = Fraction(width) if rotated else Fraction(width) * ratio
+    display_height = Fraction(height) * ratio if rotated else Fraction(height)
+    scale = min(Fraction(1), Fraction(max_long_edge) / max(display_width, display_height))
+    return tuple(
+        max(2, math.floor(value * scale / 2) * 2)
+        for value in (display_width, display_height)
+    )
 
 
 def remux_arguments(source: Path, target: Path) -> list[str]:
@@ -1251,7 +1278,7 @@ def hevc_arguments(
     if max_long_edge is not None:
         scale = (
             f"scale=w='min({max_long_edge},iw)':h='min({max_long_edge},ih)':"
-            "force_original_aspect_ratio=decrease:force_divisible_by=2"
+            "force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1"
         )
         arguments.extend(["-filter:v:0", scale])
     arguments.extend(["-movflags", "+faststart+use_metadata_tags", str(target)])
@@ -1345,6 +1372,7 @@ def transform(
             overrides=overrides,
             mode=mode,
             expected_dimensions=expected_dimensions,
+            max_long_edge=max_long_edge,
         )
         source_size, output_size = source.stat().st_size, temporary.stat().st_size
         publish(temporary, output, force)
