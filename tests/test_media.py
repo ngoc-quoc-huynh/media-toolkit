@@ -166,7 +166,7 @@ class ValidationTests(unittest.TestCase):
                 "yuv420p10le", "-tag:v:0", "hvc1", "-fps_mode:v:0",
                 "passthrough", "-enc_time_base:v:0", "demux", "-filter:v:0",
                 "scale=w='min(1920,iw)':h='min(1920,ih)':"
-                "force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1",
+                "force_original_aspect_ratio=decrease:force_divisible_by=2",
                 "-movflags", "+faststart+use_metadata_tags", "output.mp4",
             ],
         )

@@ -5,8 +5,7 @@ metadata and Xiaomi/Android MP4 atoms, verifies every result, and publishes chan
 
 ## Prerequisites
 
-- Python 3.14 or newer and [pipx](https://pipx.pypa.io/).
-- FFmpeg and FFprobe.
+- Project tool versions from `mise.toml` (Python, pipx, FFmpeg, and FFprobe).
 - ExifTool.
 - Bento4 `mp4extract` and `mp4edit` for Xiaomi/Android MP4 metadata.
 
