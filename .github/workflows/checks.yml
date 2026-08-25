@@ -1,0 +1,67 @@
+name: Media
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "Makefile"
+      - "mise.toml"
+      - "pyproject.toml"
+      - ".github/workflows/checks.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Media checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Python
+        uses: jdx/mise-action@v4
+        with:
+          install_args: "python"
+          cache: true
+
+      - name: Install media tools
+        env:
+          BENTO4_SHA256: d48dc6b164941212e5614237b4d9aeff81d4d111ee8b1508892764078a0870e8
+          BENTO4_VERSION: 1-6-0-641
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends ffmpeg libimage-exiftool-perl
+          curl --fail --location --silent --show-error \
+            "https://www.bok.net/Bento4/binaries/Bento4-SDK-${BENTO4_VERSION}.x86_64-unknown-linux.zip" \
+            --output "$RUNNER_TEMP/bento4.zip"
+          echo "${BENTO4_SHA256}  $RUNNER_TEMP/bento4.zip" | sha256sum --check -
+          unzip -q "$RUNNER_TEMP/bento4.zip" -d "$RUNNER_TEMP/bento4"
+          echo "$RUNNER_TEMP/bento4/Bento4-SDK-${BENTO4_VERSION}.x86_64-unknown-linux/bin" >> "$GITHUB_PATH"
+
+      - name: Check media
+        run: |
+          command -v ffmpeg
+          command -v ffprobe
+          command -v exiftool
+          command -v mp4extract
+          command -v mp4edit
+          make check
+
+      - name: Check installed command
+        run: |
+          python -m pip install .
+          media --help >/dev/null
