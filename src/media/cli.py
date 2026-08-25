@@ -1251,7 +1251,7 @@ def hevc_arguments(
     if max_long_edge is not None:
         scale = (
             f"scale=w='min({max_long_edge},iw)':h='min({max_long_edge},ih)':"
-            "force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1"
+            "force_original_aspect_ratio=decrease:force_divisible_by=2"
         )
         arguments.extend(["-filter:v:0", scale])
     arguments.extend(["-movflags", "+faststart+use_metadata_tags", str(target)])
