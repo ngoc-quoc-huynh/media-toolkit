@@ -1,0 +1,829 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+import media.cli as MEDIA
+import media.short as SHORT
+
+
+
+def box(kind: bytes, payload: bytes = b"", *, extended: bool = False) -> bytes:
+    size = len(payload) + (16 if extended else 8)
+    if extended:
+        return struct.pack(">I4sQ", 1, kind, size) + payload
+    return struct.pack(">I4s", size, kind) + payload
+
+
+class ValidationTests(unittest.TestCase):
+    def test_elapsed_time_format(self) -> None:
+        self.assertEqual(MEDIA.format_elapsed(0), "00:00:00")
+        self.assertEqual(MEDIA.format_elapsed(3661.9), "01:01:01")
+        self.assertEqual(MEDIA.parse_ffmpeg_time("01:02:03.500000"), 3723.5)
+        self.assertEqual(
+            MEDIA.estimated_remaining(100.0, "00:00:25.000000", "0.50x"),
+            150.0,
+        )
+        self.assertIsNone(MEDIA.estimated_remaining(100.0, "N/A", "0x"))
+
+    def test_ffmpeg_progress_includes_elapsed_time(self) -> None:
+        process = mock.Mock()
+        process.stderr = io.StringIO(
+            "frame=42\nfps=21.0\nout_time=00:00:02.000000\n"
+            "speed=1.05x\nprogress=continue\nprogress=end\n"
+        )
+        process.wait.return_value = 0
+        with mock.patch.object(MEDIA, "require_tool", return_value="ffmpeg"):
+            with mock.patch.object(MEDIA.subprocess, "Popen", return_value=process) as popen:
+                with mock.patch.object(MEDIA.time, "monotonic", side_effect=[10.0, 11.0, 12.0, 13.0]):
+                    terminal = io.StringIO()
+                    terminal.isatty = lambda: True
+                    with contextlib.redirect_stderr(terminal) as stderr:
+                        MEDIA.ffmpeg_run(
+                            ["-i", "input.mp4", "output.mp4"],
+                            label="Encoding",
+                            duration_seconds=10.0,
+                            show_eta=True,
+                        )
+        command = popen.call_args.args[0]
+        self.assertEqual(command[5:7], ["-stats_period", "1"])
+        self.assertIn("-progress", command)
+        self.assertIn("pipe:2", command)
+        self.assertIn("Encoding: elapsed 00:00:01", stderr.getvalue())
+        self.assertIn("eta 00:00:07", stderr.getvalue())
+        self.assertIn("Encoding complete: elapsed 00:00:03", stderr.getvalue())
+
+    def test_ffmpeg_progress_is_not_emitted_when_redirected(self) -> None:
+        process = mock.Mock()
+        process.stderr = io.StringIO("frame=42\nprogress=continue\nprogress=end\n")
+        process.wait.return_value = 0
+        with mock.patch.object(MEDIA, "require_tool", return_value="ffmpeg"):
+            with mock.patch.object(MEDIA.subprocess, "Popen", return_value=process):
+                with mock.patch.object(MEDIA.time, "monotonic", side_effect=[10.0, 11.0, 12.0, 13.0]):
+                    with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                        MEDIA.ffmpeg_run(["-i", "input.mp4", "output.mp4"])
+        self.assertEqual(stderr.getvalue(), "Processing complete: elapsed 00:00:03\n")
+
+    def test_gps_accepts_decimal_coordinates(self) -> None:
+        self.assertEqual(MEDIA.parse_gps("51.036703, 12.109936"), ("51.036703", "12.109936"))
+        self.assertEqual(MEDIA.parse_gps("-0,180"), ("0", "180"))
+
+    def test_gps_rejects_invalid_ranges(self) -> None:
+        for value in ("91,0", "0,-181", "1", "nan,2"):
+            with self.subTest(value=value), self.assertRaises(MEDIA.MediaError):
+                MEDIA.parse_gps(value)
+
+    def test_date_requires_a_real_iso_date(self) -> None:
+        self.assertEqual(MEDIA.parse_date("2026-08-19"), "2026-08-19")
+        for value in ("2026-02-30", "19-08-2026", "2026-8-1"):
+            with self.subTest(value=value), self.assertRaises(MEDIA.MediaError):
+                MEDIA.parse_date(value)
+
+    def test_video_noon_date_is_compared_in_utc(self) -> None:
+        self.assertTrue(MEDIA.is_noon_capture_date("2026:08:19 14:00:00+02:00", "2026-08-19", "video"))
+        self.assertFalse(MEDIA.is_noon_capture_date("2026:08:19 12:00:00+02:00", "2026-08-19", "video"))
+
+    def test_tag_changes_are_ordered_and_deduplicated(self) -> None:
+        overrides = MEDIA.Overrides(tagremove=["a"], tagadd=["b", "c", "c"])
+        self.assertEqual(MEDIA.apply_tag_changes(["a", "b"], overrides), ["b", "c"])
+        replacement = MEDIA.Overrides(tagsreplace=["x/y", "x/y", "z"])
+        self.assertEqual(MEDIA.apply_tag_changes(["old"], replacement), ["x/y", "z"])
+
+    def test_location_update_preserves_non_coordinate_fields(self) -> None:
+        original = "(none) Role=shooting Lat=1.0 Lon=2.0 Alt=3.00 Body=earth Notes=keep"
+        updated = MEDIA.replace_location_coordinates(original, "51.5", "12.25")
+        self.assertEqual(
+            updated,
+            "(none) Role=shooting Lat=51.5 Lon=12.25 Alt=3.00 Body=earth Notes=keep",
+        )
+
+    def test_hevc_rejects_malformed_rotation(self) -> None:
+        data = {
+            "streams": [{
+                "codec_type": "video",
+                "pix_fmt": "yuv420p",
+                "side_data_list": [{"rotation": "invalid"}],
+            }]
+        }
+        with self.assertRaises(MEDIA.MediaError):
+            MEDIA.assert_hevc_supported(data)
+
+    def test_hevc_rejects_alpha_and_multiple_video_streams(self) -> None:
+        with self.assertRaisesRegex(MEDIA.MediaError, "alpha"):
+            MEDIA.assert_hevc_supported({
+                "streams": [{"codec_type": "video", "pix_fmt": "gbrap10le"}],
+            })
+        with self.assertRaisesRegex(MEDIA.MediaError, "exactly one"):
+            MEDIA.assert_hevc_supported({
+                "streams": [
+                    {"codec_type": "video", "pix_fmt": "yuv420p"},
+                    {"codec_type": "video", "pix_fmt": "yuv420p"},
+                ],
+            })
+
+    def test_hevc_rejects_reencoding_and_higher_fidelity_pixel_formats(self) -> None:
+        with self.assertRaisesRegex(MEDIA.MediaError, "already uses HEVC"):
+            MEDIA.assert_hevc_supported({
+                "streams": [{
+                    "codec_type": "video", "codec_name": "hevc",
+                    "pix_fmt": "yuv420p10le",
+                }],
+            })
+        for pixel_format in ("yuv422p10le", "yuv444p", "yuv420p12le"):
+            with self.subTest(pixel_format=pixel_format):
+                with self.assertRaisesRegex(MEDIA.MediaError, "could discard chroma or bit-depth"):
+                    MEDIA.assert_hevc_supported({
+                        "streams": [{
+                            "codec_type": "video", "codec_name": "h264",
+                            "pix_fmt": pixel_format,
+                        }],
+                    })
+
+    def test_fixed_hevc_arguments_and_expected_dimensions(self) -> None:
+        self.assertEqual(
+            MEDIA.remux_arguments(Path("input.mp4"), Path("output.mp4")),
+            [
+                "-y", "-i", "input.mp4", "-map", "0", "-map_metadata", "0",
+                "-map_chapters", "0", "-c", "copy", "-movflags",
+                "+faststart+use_metadata_tags", "output.mp4",
+            ],
+        )
+        arguments = MEDIA.hevc_arguments(Path("input.mp4"), Path("output.mp4"), 1920)
+        self.assertEqual(
+            arguments,
+            [
+                "-y", "-i", "input.mp4", "-map", "0", "-map_metadata", "0",
+                "-map_chapters", "0", "-c", "copy", "-c:v:0", "libx265",
+                "-preset:v:0", "slow", "-crf:v:0", "20", "-pix_fmt:v:0",
+                "yuv420p10le", "-tag:v:0", "hvc1", "-fps_mode:v:0",
+                "passthrough", "-enc_time_base:v:0", "demux", "-filter:v:0",
+                "scale=w='min(1920,iw)':h='min(1920,ih)':"
+                "force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1",
+                "-movflags", "+faststart+use_metadata_tags", "output.mp4",
+            ],
+        )
+        stream = {"width": 1920, "height": 1080}
+        self.assertEqual(MEDIA.expected_hevc_dimensions(stream, None), (1920, 1080))
+        self.assertEqual(MEDIA.expected_hevc_dimensions(stream, 1000), (1000, 562))
+
+    def test_size_summary_reports_savings_and_growth(self) -> None:
+        self.assertEqual(
+            MEDIA.size_summary(1024 * 1024, 768 * 1024),
+            "Size: 1.00 MiB -> 768.00 KiB (25.0% smaller)",
+        )
+        self.assertIn("25.0% larger", MEDIA.size_summary(1024, 1280))
+
+    def test_stream_verification_detects_loss_and_timing_changes(self) -> None:
+        source = {
+            "streams": [
+                {
+                    "codec_type": "video", "codec_name": "h264", "width": 64,
+                    "height": 48, "time_base": "1/1000", "duration": "1.0",
+                },
+                {
+                    "codec_type": "subtitle", "codec_name": "mov_text",
+                    "time_base": "1/1000", "duration": "1.0",
+                },
+            ],
+            "format": {"duration": "1.0"},
+            "chapters": [],
+        }
+        missing = {"streams": source["streams"][:1], "format": {"duration": "1.0"}}
+        self.assertIn("Stream count differs", MEDIA.compare_video_probes(source, missing, "remux")[0])
+        changed = {
+            "streams": [dict(item) for item in source["streams"]],
+            "format": {"duration": "1.2"},
+            "chapters": [],
+        }
+        changed["streams"][1]["time_base"] = "1/48000"
+        errors = MEDIA.compare_video_probes(source, changed, "remux")
+        self.assertTrue(any("time base differs" in error for error in errors))
+        self.assertTrue(any("Duration differs" in error for error in errors))
+
+    def test_stream_verification_allows_container_rounding_only(self) -> None:
+        self.assertEqual(MEDIA.stream_timing_tolerance({}, {}), 0.002)
+        source = {
+            "streams": [{
+                "codec_type": "audio", "codec_name": "aac",
+                "time_base": "1/48000", "duration": "85.652",
+            }],
+            "format": {"duration": "85.652"},
+            "chapters": [],
+        }
+        rounded = {
+            "streams": [{
+                "codec_type": "audio", "codec_name": "aac",
+                "time_base": "1/48000", "duration": "85.653333",
+            }],
+            "format": {"duration": "85.652"},
+            "chapters": [],
+        }
+        self.assertEqual(MEDIA.compare_video_probes(source, rounded, "remux"), [])
+        rounded["streams"][0]["duration"] = "85.657"
+        self.assertTrue(any(
+            "duration differs" in error
+            for error in MEDIA.compare_video_probes(source, rounded, "remux")
+        ))
+
+    def test_hevc_verification_requires_expected_dimensions(self) -> None:
+        source = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "h264",
+                "width": 3840, "height": 2160,
+            }],
+            "format": {"duration": "1.0"},
+            "chapters": [],
+        }
+        target = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "hevc",
+                "width": 1920, "height": 1080,
+            }],
+            "format": {"duration": "1.0"},
+            "chapters": [],
+        }
+        errors = MEDIA.compare_video_probes(
+            source, target, "hevc", expected_dimensions=(3840, 2160)
+        )
+        self.assertTrue(any("Video dimensions differ" in error for error in errors))
+        self.assertEqual(
+            MEDIA.compare_video_probes(
+                source, target, "hevc", expected_dimensions=(1920, 1080)
+            ),
+            [],
+        )
+
+
+class PathSafetyTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.directory = Path(self.temporary.name)
+        self.source = self.directory / "source.mp4"
+        self.source.write_bytes(b"source")
+
+    def test_rejects_same_file_and_existing_output(self) -> None:
+        with self.assertRaises(MEDIA.MediaError):
+            MEDIA.validate_output_path(self.source.resolve(), self.source, False)
+        output = self.directory / "output.mp4"
+        output.write_bytes(b"existing")
+        with self.assertRaises(MEDIA.MediaError):
+            MEDIA.validate_output_path(self.source.resolve(), output, False)
+
+    def test_rejects_hardlink_and_symlink_outputs(self) -> None:
+        hardlink = self.directory / "hardlink.mp4"
+        os.link(self.source, hardlink)
+        with self.assertRaises(MEDIA.MediaError):
+            MEDIA.validate_output_path(self.source.resolve(), hardlink, True)
+        symlink = self.directory / "symlink.mp4"
+        try:
+            symlink.symlink_to(self.source)
+        except OSError as error:
+            self.skipTest(f"symlinks are unavailable: {error}")
+        with self.assertRaises(MEDIA.MediaError):
+            MEDIA.validate_output_path(self.source.resolve(), symlink, True)
+
+    def test_temporary_output_exists_for_cleanup(self) -> None:
+        temporary = MEDIA.temporary_output(self.directory / "output.mp4")
+        self.addCleanup(temporary.unlink, missing_ok=True)
+        self.assertTrue(temporary.is_file())
+
+    def test_ffmpeg_transform_rejects_images(self) -> None:
+        image = self.directory / "source.jpg"
+        image.write_bytes(b"image")
+        with self.assertRaisesRegex(MEDIA.MediaError, "videos only"):
+            MEDIA.transform(
+                image,
+                self.directory / "output.jpg",
+                mode="hevc",
+                overrides=MEDIA.Overrides(),
+                force=False,
+            )
+
+    def test_writable_paths_reject_symlinks(self) -> None:
+        target = self.directory / "target.mp4"
+        target.write_bytes(b"target")
+        symlink = self.directory / "target-link.mp4"
+        try:
+            symlink.symlink_to(target)
+        except OSError as error:
+            self.skipTest(f"symlinks are unavailable: {error}")
+        with self.assertRaisesRegex(MEDIA.MediaError, "symbolic-link"):
+            MEDIA.require_writable_file(symlink, "Target")
+        with self.assertRaisesRegex(MEDIA.MediaError, "symbolic-link"):
+            MEDIA.metadata_copy(self.source, symlink)
+
+    def test_failed_edit_verification_does_not_change_original(self) -> None:
+        image = self.directory / "source.jpg"
+        image.write_bytes(b"original")
+
+        def change_temporary(path: Path, *_: object, **__: object) -> None:
+            path.write_bytes(b"changed")
+
+        with mock.patch.object(MEDIA, "apply_overrides", side_effect=change_temporary):
+            with mock.patch.object(MEDIA, "compare_metadata", return_value=["failure"]):
+                with self.assertRaisesRegex(MEDIA.MediaError, "verification failed"):
+                    MEDIA.prepare_edit(image, MEDIA.Overrides(tagadd=["test"]))
+        self.assertEqual(image.read_bytes(), b"original")
+
+    def test_batch_publication_rolls_back_on_failure(self) -> None:
+        first = self.directory / "first.jpg"
+        second = self.directory / "second.jpg"
+        first.write_bytes(b"first-old")
+        second.write_bytes(b"second-old")
+        first_temporary = self.directory / ".first-prepared.jpg"
+        second_temporary = self.directory / ".second-prepared.jpg"
+        first_temporary.write_bytes(b"first-new")
+        second_temporary.write_bytes(b"second-new")
+        prepared = [
+            MEDIA.PreparedEdit(first, first_temporary, MEDIA.file_identity(first)),
+            MEDIA.PreparedEdit(second, second_temporary, MEDIA.file_identity(second)),
+        ]
+        real_replace = os.replace
+
+        def fail_second(source: str | Path, target: str | Path) -> None:
+            if Path(source) == second_temporary and Path(target) == second:
+                raise OSError("simulated publication failure")
+            real_replace(source, target)
+
+        with mock.patch.object(MEDIA.os, "replace", side_effect=fail_second):
+            with self.assertRaisesRegex(MEDIA.MediaError, "publication failed"):
+                MEDIA.publish_edits(prepared)
+        self.assertEqual(first.read_bytes(), b"first-old")
+        self.assertEqual(second.read_bytes(), b"second-old")
+
+    def test_verify_rejects_mismatched_media_kinds(self) -> None:
+        image = self.directory / "source.jpg"
+        image.write_bytes(b"image")
+        with self.assertRaisesRegex(MEDIA.MediaError, "both be images or both be videos"):
+            MEDIA.verify_files(image, self.source)
+
+
+class ShortInterfaceTests(unittest.TestCase):
+    def test_package_declares_only_media_entrypoint(self) -> None:
+        project = Path(__file__).resolve().parents[1]
+        pyproject = (project / "pyproject.toml").read_text()
+        scripts = pyproject.split("[project.scripts]", 1)[1].split("[", 1)[0].strip()
+        self.assertEqual(scripts, 'media = "media.cli:entrypoint"')
+
+    def test_tag_aliases_are_repeatable(self) -> None:
+        media_args = MEDIA.build_parser().parse_args(
+            ["edit", "image.jpg", "-t", "one", "--tags", "two"]
+        )
+        self.assertEqual(media_args.tagadd, ["one", "two"])
+        short_args = SHORT.build_parser().parse_args(
+            ["image.jpg", "--tag", "one", "--tags", "two"]
+        )
+        self.assertEqual(short_args.tag, ["one", "two"])
+
+    def test_media_dispatches_script_style_arguments(self) -> None:
+        with mock.patch.object(SHORT, "main", return_value=0) as short_main:
+            self.assertEqual(MEDIA.main(["image.jpg", "-t", "context/friends"]), 0)
+        short_main.assert_called_once_with(["image.jpg", "-t", "context/friends"])
+
+    def test_empty_edit_values_are_not_treated_as_inspection(self) -> None:
+        self.assertTrue(MEDIA.Overrides(gps="").requested)
+        with self.assertRaises(MEDIA.MediaError):
+            MEDIA.validate_overrides(MEDIA.Overrides(gps=""))
+        with mock.patch.object(MEDIA, "command_main", return_value=0) as command_main:
+            self.assertEqual(SHORT.main(["image.jpg", "--gps", ""]), 0)
+        command_main.assert_called_once_with(["edit", "image.jpg", "--gps", ""])
+
+    def test_no_file_edits_current_directory(self) -> None:
+        overrides = MEDIA.Overrides(gps="51.5,12.25", tagadd=["context/friends"])
+        with mock.patch.object(SHORT.Path, "cwd", return_value=Path("/tmp/example")):
+            with mock.patch.object(MEDIA, "edit_directory") as edit_directory:
+                self.assertEqual(
+                    SHORT.main(["-g", "51.5,12.25", "-t", "context/friends"]),
+                    0,
+                )
+        edit_directory.assert_called_once_with(Path("/tmp/example"), overrides)
+
+    def test_directory_edit_uses_supported_files_without_recursing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            expected = [directory / "a.jpg", directory / "b.mp4"]
+            for path in [*expected, directory / "ignored.txt"]:
+                path.write_bytes(b"test")
+            nested = directory / "nested"
+            nested.mkdir()
+            (nested / "nested.jpg").write_bytes(b"test")
+            external = directory.parent / f"{directory.name}-external.jpg"
+            external.write_bytes(b"external")
+            self.addCleanup(external.unlink, missing_ok=True)
+            symlink = directory / "linked.jpg"
+            try:
+                symlink.symlink_to(external)
+            except OSError:
+                pass
+            overrides = MEDIA.Overrides(tagadd=["context/friends"])
+            prepared = [
+                MEDIA.PreparedEdit(path, directory / f".{path.name}.prepared", (0, 0, 0, 0))
+                for path in expected
+            ]
+            with mock.patch.object(MEDIA, "prepare_edit", side_effect=prepared) as prepare_edit:
+                with mock.patch.object(MEDIA, "publish_edits") as publish_edits:
+                    MEDIA.edit_directory(directory, overrides)
+        self.assertEqual(
+            prepare_edit.call_args_list,
+            [mock.call(path, overrides) for path in expected],
+        )
+        publish_edits.assert_called_once_with(prepared)
+
+    def test_convert_subcommand_is_not_available(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            MEDIA.build_parser().parse_args(["convert", "input.mp4", "output.mp4"])
+
+    def test_hevc_cli_uses_fixed_quality_and_verify_has_modes(self) -> None:
+        hevc = MEDIA.build_parser().parse_args(["hevc", "input.mp4", "output.mp4"])
+        self.assertFalse(hasattr(hevc, "crf"))
+        self.assertFalse(hasattr(hevc, "preset"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                MEDIA.build_parser().parse_args([
+                    "hevc", "input.mp4", "output.mp4", "--crf", "22",
+                ])
+        verify = MEDIA.build_parser().parse_args([
+            "verify", "input.mp4", "output.mp4", "--mode", "hevc",
+            "--maxlongedge", "1920",
+        ])
+        self.assertEqual((verify.mode, verify.maxlongedge), ("hevc", 1920))
+
+
+class BoxTests(unittest.TestCase):
+    def write_mp4(self, content: bytes) -> Path:
+        temporary = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+        temporary.write(content)
+        temporary.close()
+        self.addCleanup(Path(temporary.name).unlink, missing_ok=True)
+        return Path(temporary.name)
+
+    def test_faststart_and_xiaomi_detection(self) -> None:
+        children = box(b"mvhd") + box(b"meta", b"com.xiaomi.product.marketname")
+        path = self.write_mp4(box(b"ftyp") + box(b"moov", children) + box(b"mdat"))
+        layout = MEDIA.mp4_layout(path)
+        self.assertTrue(layout.faststart)
+        self.assertFalse(layout.fragmented)
+        self.assertTrue(MEDIA.detects_xiaomi(path, layout))
+
+    def test_xiaomi_detection_in_udta(self) -> None:
+        children = box(b"mvhd") + box(b"udta", b"com.android.manufacturer")
+        path = self.write_mp4(box(b"ftyp") + box(b"moov", children) + box(b"mdat"))
+        self.assertTrue(MEDIA.detects_xiaomi(path))
+
+    def test_non_faststart_and_fragmented(self) -> None:
+        path = self.write_mp4(box(b"ftyp") + box(b"mdat") + box(b"moov", box(b"mvhd")))
+        self.assertFalse(MEDIA.mp4_layout(path).faststart)
+        fragmented = self.write_mp4(
+            box(b"ftyp") + box(b"moov", box(b"mvhd")) + box(b"moof") + box(b"mdat")
+        )
+        self.assertIsNone(MEDIA.mp4_layout(fragmented).faststart)
+
+    def test_extended_box_and_zero_sized_box(self) -> None:
+        extended = self.write_mp4(box(b"free", b"1234", extended=True))
+        parsed = MEDIA.read_boxes(extended)
+        self.assertEqual((parsed[0].header_size, parsed[0].size), (16, 20))
+        zero = self.write_mp4(struct.pack(">I4s", 0, b"mdat") + b"payload")
+        self.assertEqual(MEDIA.read_boxes(zero)[0].size, zero.stat().st_size)
+
+    def test_malformed_box_fails(self) -> None:
+        path = self.write_mp4(struct.pack(">I4s", 100, b"free"))
+        with self.assertRaises(MEDIA.MediaError):
+            MEDIA.read_boxes(path)
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is unavailable")
+class IntegrationTests(unittest.TestCase):
+    def test_already_faststart_remux_is_byte_identical(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f", "lavfi",
+                    "-i", "testsrc2=size=64x48:rate=1", "-t", "1", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(source),
+                ],
+                check=True,
+            )
+            MEDIA.transform(
+                source, output, mode="remux", overrides=MEDIA.Overrides(), force=False
+            )
+            self.assertEqual(source.read_bytes(), output.read_bytes())
+
+    @unittest.skipUnless(
+        shutil.which("exiftool") and shutil.which("mp4extract") and shutil.which("mp4edit"),
+        "ExifTool or Bento4 is unavailable",
+    )
+    def test_udta_only_xiaomi_atom_survives_remux(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            base = directory / "base.mp4"
+            source = directory / "source.mp4"
+            output = directory / "output.mov"
+            atom = directory / "xiaomi.udta"
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f",
+                    "lavfi", "-i", "testsrc2=size=64x48:rate=1", "-t", "1",
+                    "-c:v", "libx264", "-pix_fmt", "yuv420p", str(base),
+                ],
+                check=True,
+            )
+            atom.write_bytes(box(b"udta", box(b"XMiA", b"com.android.synthetic")))
+            edit_arguments = ["mp4edit"]
+            if MEDIA.direct_boxes(MEDIA.mp4_layout(base), "udta"):
+                edit_arguments.extend(["--remove", "moov/udta"])
+            edit_arguments.extend(["--insert", f"moov:{atom}", str(base), str(source)])
+            subprocess.run(edit_arguments, check=True)
+            self.assertTrue(MEDIA.detects_xiaomi(source))
+            source_udta = MEDIA.direct_boxes(MEDIA.mp4_layout(source), "udta")[0]
+            MEDIA.transform(
+                source, output, mode="remux", overrides=MEDIA.Overrides(), force=False
+            )
+            output_udta = MEDIA.direct_boxes(MEDIA.mp4_layout(output), "udta")[0]
+            self.assertEqual(MEDIA.box_hash(output, output_udta), MEDIA.box_hash(source, source_udta))
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_hevc_conversion_preserves_audio_and_timing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=5",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                    "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-shortest", str(source),
+                ],
+                check=True,
+            )
+            MEDIA.transform(
+                source,
+                output,
+                mode="hevc",
+                overrides=MEDIA.Overrides(),
+                force=False,
+                max_long_edge=32,
+            )
+            streams = MEDIA.probe(output)["streams"]
+            self.assertEqual([stream["codec_type"] for stream in streams], ["video", "audio"])
+            self.assertEqual(streams[0]["codec_name"], "hevc")
+            self.assertEqual(MEDIA.effective_dimensions(streams[0]), (32, 24))
+            self.assertEqual(streams[1]["codec_name"], "aac")
+            MEDIA.verify_files(source, output, max_long_edge=32)
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_image_edit_and_metadata_copy_restore_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.jpg"
+            output = Path(temporary) / "output.jpg"
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f",
+                    "lavfi", "-i", "color=red:size=32x24", "-frames:v", "1", "-q:v",
+                    "2", str(source),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f",
+                    "lavfi", "-i", "color=blue:size=16x12", "-frames:v", "1", "-q:v",
+                    "2", str(output),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                ["exiftool", "-overwrite_original", "-XMP-tiff:Make=Stale Camera", str(output)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            overrides = MEDIA.Overrides(
+                gps="51.036703,12.109936",
+                date="2026-08-19",
+                tagadd=["activities/bouldering", "events/test"],
+            )
+            MEDIA.edit_file(source, overrides)
+            MEDIA.metadata_copy(source, output)
+            MEDIA.verify_files(source, output, mode="copy")
+            metadata = MEDIA.exif_json(output)
+            self.assertEqual(MEDIA.current_tags(metadata), overrides.tagadd)
+            self.assertEqual(MEDIA.gps_value(metadata), (51.036703, 12.109936))
+            self.assertTrue(MEDIA.capture_date(metadata, "image").startswith("2026:08:19 12:00:00"))
+            self.assertEqual(MEDIA.camera_values(metadata), MEDIA.camera_values(MEDIA.exif_json(source)))
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_xmp_only_image_edit_preserves_representations(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            image = Path(temporary) / "source.jpg"
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f",
+                    "lavfi", "-i", "color=red:size=32x24", "-frames:v", "1", "-q:v",
+                    "2", str(image),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "exiftool", "-overwrite_original", "-n",
+                    "-XMP-exif:GPSLatitude=1.5", "-XMP-exif:GPSLongitude=2.25",
+                    "-XMP-exif:DateTimeOriginal=2026:08:18 10:00:00",
+                    "-XMP-xmp:CreateDate=2026:08:18 10:00:00",
+                    "-XMP-photoshop:DateCreated=2026:08:18 10:00:00", str(image),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            MEDIA.edit_file(
+                image,
+                MEDIA.Overrides(gps="51.5,-12.25", date="2026-08-20"),
+            )
+            metadata = MEDIA.exif_json(image)
+            self.assertEqual(MEDIA.gps_representations(metadata, "image"), {"XMP-exif"})
+            self.assertEqual(MEDIA.gps_value(metadata), (51.5, -12.25))
+            self.assertEqual(
+                set(MEDIA.image_date_values(metadata)),
+                {
+                    "XMP-exif:DateTimeOriginal", "XMP-xmp:CreateDate",
+                    "XMP-photoshop:DateCreated",
+                },
+            )
+            self.assertTrue(all(
+                value.startswith("2026:08:20 12:00:00")
+                for value in MEDIA.image_date_values(metadata).values()
+            ))
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_metadata_copy_removes_target_only_image_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.jpg"
+            target = Path(temporary) / "target.jpg"
+            for color, path in (("red", source), ("blue", target)):
+                subprocess.run(
+                    [
+                        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                        "-f", "lavfi", "-i", f"color={color}:size=32x24",
+                        "-frames:v", "1", "-q:v", "2", str(path),
+                    ],
+                    check=True,
+                )
+            subprocess.run(
+                [
+                    "exiftool", "-overwrite_original", "-XMP-tiff:Make=Stale Camera",
+                    "-XMP-exif:DateTimeOriginal=2020:01:01 01:02:03", str(target),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            MEDIA.metadata_copy(source, target)
+            metadata = MEDIA.exif_json(target)
+            self.assertEqual(MEDIA.camera_values(metadata), {})
+            self.assertEqual(MEDIA.date_values(metadata, "image"), {})
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_video_remux_preserves_one_gps_representation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f",
+                    "lavfi", "-i", "testsrc2=size=64x48:rate=1", "-t", "1", "-c:v",
+                    "libx264", "-pix_fmt", "yuv420p", str(source),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "exiftool", "-overwrite_original", "-UserData:GPSCoordinates=51.036703, 12.109936",
+                    str(source),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            MEDIA.transform(
+                source,
+                output,
+                mode="remux",
+                overrides=MEDIA.Overrides(),
+                force=False,
+            )
+            source_metadata = MEDIA.exif_json(source)
+            output_metadata = MEDIA.exif_json(output)
+            self.assertEqual(MEDIA.gps_groups(output_metadata), MEDIA.gps_groups(source_metadata))
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_metadata_copy_replaces_target_only_video_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            target = Path(temporary) / "target.mp4"
+            for path in (source, target):
+                subprocess.run(
+                    [
+                        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                        "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=1", "-t", "1",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
+                    ],
+                    check=True,
+                )
+            subprocess.run(
+                [
+                    "exiftool", "-overwrite_original", "-api", "QuickTimeUTC=1",
+                    "-QuickTime:CreateDate=2020:01:01 01:02:03Z",
+                    "-Keys:Make=Stale Camera", str(target),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            MEDIA.metadata_copy(source, target)
+            source_metadata = MEDIA.exif_json(source)
+            target_metadata = MEDIA.exif_json(target)
+            self.assertEqual(
+                MEDIA.date_values(target_metadata, "video"),
+                MEDIA.date_values(source_metadata, "video"),
+            )
+            self.assertEqual(
+                MEDIA.camera_values(target_metadata),
+                MEDIA.camera_values(source_metadata),
+            )
+
+
+@unittest.skipUnless(os.environ.get("MEDIA_XIAOMI_FIXTURE"), "MEDIA_XIAOMI_FIXTURE is not set")
+class XiaomiIntegrationTests(unittest.TestCase):
+    def test_xiaomi_atoms_survive_stream_copy(self) -> None:
+        for tool in ("ffmpeg", "ffprobe", "exiftool", "mp4extract", "mp4edit"):
+            if shutil.which(tool) is None:
+                self.skipTest(f"{tool} is unavailable")
+        source = Path(os.environ["MEDIA_XIAOMI_FIXTURE"]).resolve()
+        before_hash = MEDIA.file_hash(source)
+        before_stat = source.stat()
+        source_layout = MEDIA.mp4_layout(source)
+        expected = {
+            kind: MEDIA.box_hash(source, MEDIA.direct_boxes(source_layout, kind)[0])
+            for kind in ("udta", "meta")
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "restored.mp4"
+            MEDIA.transform(
+                source,
+                output,
+                mode="remux",
+                overrides=MEDIA.Overrides(),
+                force=False,
+            )
+            output_layout = MEDIA.mp4_layout(output)
+            for kind, digest in expected.items():
+                self.assertEqual(MEDIA.box_hash(output, MEDIA.direct_boxes(output_layout, kind)[0]), digest)
+            validation = subprocess.run(
+                ["exiftool", "-validate", "-warning", "-error", "-s", str(output)],
+                check=True,
+                text=True,
+                capture_output=True,
+            )
+            self.assertIn("OK", validation.stdout)
+
+            overridden = Path(temporary) / "overridden.mp4"
+            overrides = MEDIA.Overrides(
+                gps="51.036703,12.109936",
+                date="2026-08-20",
+                tagadd=["tests/override"],
+            )
+            MEDIA.transform(
+                source,
+                overridden,
+                mode="remux",
+                overrides=overrides,
+                force=False,
+            )
+            overridden_layout = MEDIA.mp4_layout(overridden)
+            self.assertEqual(
+                MEDIA.box_hash(overridden, MEDIA.direct_boxes(overridden_layout, "meta")[0]),
+                expected["meta"],
+            )
+            metadata = MEDIA.exif_json(overridden)
+            self.assertEqual(MEDIA.gps_value(metadata), (51.036703, 12.109936))
+            self.assertTrue(
+                MEDIA.is_noon_capture_date(
+                    MEDIA.capture_date(metadata, "video"), "2026-08-20", "video"
+                )
+            )
+            self.assertIn("tests/override", MEDIA.current_tags(metadata))
+        self.assertEqual(MEDIA.file_hash(source), before_hash)
+        after_stat = source.stat()
+        self.assertEqual(after_stat.st_mtime_ns, before_stat.st_mtime_ns)
+        self.assertEqual(after_stat.st_size, before_stat.st_size)
+
+
+if __name__ == "__main__":
+    unittest.main()
