@@ -7,7 +7,7 @@ security, simplicity, and efficient processing.
 
 ## Scope
 
-- Python 3.10 or newer provides the `media` CLI and uses only the standard library at runtime.
+- Python 3.14 or newer provides the `media` CLI and uses only the standard library at runtime.
 - FFmpeg and FFprobe own video probing, remuxing, and HEVC encoding. ExifTool owns standard metadata operations.
 - Bento4 `mp4extract` and `mp4edit` own exact Xiaomi/Android MP4 atom restoration.
 - Supported images are HEIC, JPEG, PNG, and WebP. Supported videos are M4V, MOV, and MP4.

@@ -7,7 +7,7 @@ name = "media"
 version = "0.1.0"
 description = "Safe photo and video metadata preservation around FFmpeg"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.14"
 dependencies = []
 
 [project.scripts]
