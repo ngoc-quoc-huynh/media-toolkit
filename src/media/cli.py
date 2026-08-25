@@ -1,0 +1,1622 @@
+#!/usr/bin/env python3
+"""Safely inspect, edit, convert, and verify archived media."""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import filecmp
+from fractions import Fraction
+import hashlib
+import json
+import math
+import os
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+import re
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Iterable, Sequence
+
+IMAGE_EXTENSIONS = {".heic", ".jpeg", ".jpg", ".png", ".webp"}
+VIDEO_EXTENSIONS = {".m4v", ".mov", ".mp4"}
+MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
+XIAOMI_PREFIXES = (b"com.android.", b"com.xiaomi.", b"xiaomi.")
+VIDEO_GPS_TAGS = (
+    "ItemList:GPSCoordinates",
+    "Keys:GPSCoordinates",
+    "UserData:GPSCoordinates",
+    "UserData:LocationInformation",
+)
+IMAGE_DATE_TAGS = (
+    "ExifIFD:DateTimeOriginal",
+    "ExifIFD:CreateDate",
+    "XMP-exif:DateTimeOriginal",
+    "XMP-xmp:CreateDate",
+    "XMP-photoshop:DateCreated",
+)
+IMPORTANT_TAGS = (
+    "-FileType", "-MIMEType", "-GPS:GPSLatitude", "-GPS:GPSLatitudeRef",
+    "-GPS:GPSLongitude", "-GPS:GPSLongitudeRef", "-Composite:GPSLatitude",
+    "-Composite:GPSLongitude", "-XMP-exif:GPSLatitude",
+    "-XMP-exif:GPSLongitude", "-ItemList:GPSCoordinates",
+    "-Keys:GPSCoordinates", "-UserData:GPSCoordinates",
+    "-UserData:LocationInformation", "-DateTimeOriginal", "-EXIF:CreateDate",
+    "-XMP-xmp:CreateDate", "-XMP-photoshop:DateCreated",
+    "-QuickTime:CreateDate", "-TrackCreateDate",
+    "-MediaCreateDate", "-Keys:CreationDate", "-Make", "-Model",
+    "-Android*", "-Xiaomi*", "-VideoFileType", "-XMP-digiKam:TagsList",
+    "-PreviewImage",
+)
+COLOR_FIELDS = ("color_range", "color_space", "color_transfer", "color_primaries")
+HEVC_CRF = 20
+HEVC_PRESET = "slow"
+HEVC_PIXEL_FORMAT = "yuv420p10le"
+HEVC_SOURCE_PIXEL_FORMATS = frozenset({
+    "gray", "gray9be", "gray9le", "gray10be", "gray10le",
+    "nv12", "nv21", "p010be", "p010le",
+    "yuv420p", "yuv420p9be", "yuv420p9le", "yuv420p10be", "yuv420p10le",
+    "yuvj420p",
+})
+TIMING_ROUNDING_TOLERANCE = 0.002
+
+
+class MediaError(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Box:
+    kind: str
+    offset: int
+    size: int
+    header_size: int
+
+    @property
+    def payload_offset(self) -> int:
+        return self.offset + self.header_size
+
+    @property
+    def end(self) -> int:
+        return self.offset + self.size
+
+
+@dataclass(frozen=True)
+class Mp4Layout:
+    top_level: tuple[Box, ...]
+    moov_children: tuple[Box, ...]
+
+    @property
+    def fragmented(self) -> bool:
+        return any(box.kind == "moof" for box in self.top_level)
+
+    @property
+    def faststart(self) -> bool | None:
+        if self.fragmented:
+            return None
+        moov = next((box for box in self.top_level if box.kind == "moov"), None)
+        mdat = next((box for box in self.top_level if box.kind == "mdat"), None)
+        return None if moov is None or mdat is None else moov.offset < mdat.offset
+
+
+@dataclass
+class Overrides:
+    gps: str | None = None
+    date: str | None = None
+    tagadd: list[str] = field(default_factory=list)
+    tagremove: list[str] = field(default_factory=list)
+    tagsreplace: list[str] = field(default_factory=list)
+
+    @property
+    def requested(self) -> bool:
+        return bool(
+            self.gps is not None
+            or self.date is not None
+            or self.tagadd
+            or self.tagremove
+            or self.tagsreplace
+        )
+
+
+@dataclass(frozen=True)
+class AtomBaseline:
+    hashes: dict[str, str]
+    gps_groups: frozenset[str]
+    has_keys_creation_date: bool
+
+
+@dataclass(frozen=True)
+class PreparedEdit:
+    path: Path
+    temporary: Path
+    identity: tuple[int, int, int, int]
+
+
+def run(command: Sequence[str], *, capture: bool = True, check: bool = True) -> subprocess.CompletedProcess[str]:
+    try:
+        result = subprocess.run(
+            list(command), check=False, text=True,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.PIPE if capture else None,
+        )
+    except OSError as error:
+        raise MediaError(f"Could not run {command[0]}: {error}") from error
+    if check and result.returncode:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise MediaError(
+            f"Command failed ({result.returncode}): {shlex.join(command)}"
+            + (f"\n{detail}" if detail else "")
+        )
+    return result
+
+
+def require_tool(name: str) -> str:
+    path = shutil.which(name)
+    if path is None:
+        raise MediaError(f"Required command is not installed or not in PATH: {name}")
+    return path
+
+
+def require_file(value: str | Path, label: str = "File") -> Path:
+    path = Path(value).expanduser().resolve()
+    if not path.is_file():
+        raise MediaError(f"{label} not found: {path}")
+    return path
+
+
+def require_writable_file(value: str | Path, label: str = "File") -> Path:
+    value_path = Path(value).expanduser()
+    requested = value_path.parent.resolve() / value_path.name
+    if os.path.lexists(requested) and requested.is_symlink():
+        raise MediaError(f"Refusing a symbolic-link {label.lower()}: {requested}")
+    if not requested.is_file():
+        raise MediaError(f"{label} not found: {requested}")
+    return requested
+
+
+def media_kind(path: Path) -> str:
+    if path.suffix.lower() in IMAGE_EXTENSIONS:
+        return "image"
+    if path.suffix.lower() in VIDEO_EXTENSIONS:
+        return "video"
+    raise MediaError(f"Unsupported media type: {path.suffix or '(no extension)'}")
+
+
+def read_boxes(path: Path, start: int = 0, end: int | None = None) -> tuple[Box, ...]:
+    file_size = path.stat().st_size
+    limit = file_size if end is None else end
+    if start < 0 or limit < start or limit > file_size:
+        raise MediaError(f"Invalid MP4 box range: {path}")
+    boxes: list[Box] = []
+    position = start
+    with path.open("rb") as stream:
+        while position < limit:
+            if limit - position < 8:
+                raise MediaError(f"Truncated MP4 box header at byte {position}: {path}")
+            stream.seek(position)
+            header = stream.read(16)
+            size32, kind_bytes = struct.unpack(">I4s", header[:8])
+            header_size = 8
+            if size32 == 1:
+                if len(header) < 16:
+                    raise MediaError(f"Truncated extended MP4 box at byte {position}: {path}")
+                size = struct.unpack(">Q", header[8:16])[0]
+                header_size = 16
+            elif size32 == 0:
+                size = limit - position
+            else:
+                size = size32
+            if size < header_size or position + size > limit:
+                kind = kind_bytes.decode("latin-1")
+                raise MediaError(f"Invalid {kind!r} box at byte {position} with size {size}: {path}")
+            boxes.append(Box(kind_bytes.decode("latin-1"), position, size, header_size))
+            position += size
+    return tuple(boxes)
+
+
+def mp4_layout(path: Path) -> Mp4Layout:
+    top_level = read_boxes(path)
+    moov = [box for box in top_level if box.kind == "moov"]
+    if len(moov) != 1:
+        raise MediaError(f"Expected one top-level moov box, found {len(moov)}: {path}")
+    return Mp4Layout(top_level, read_boxes(path, moov[0].payload_offset, moov[0].end))
+
+
+def direct_boxes(layout: Mp4Layout, kind: str) -> list[Box]:
+    return [box for box in layout.moov_children if box.kind == kind]
+
+
+def box_hash(path: Path, box: Box) -> str:
+    digest = hashlib.sha256()
+    remaining = box.size
+    with path.open("rb") as stream:
+        stream.seek(box.offset)
+        while remaining:
+            chunk = stream.read(min(1024 * 1024, remaining))
+            if not chunk:
+                raise MediaError(f"Unexpected end of file while hashing {box.kind}: {path}")
+            digest.update(chunk)
+            remaining -= len(chunk)
+    return digest.hexdigest()
+
+
+def box_contains_any(path: Path, box: Box, needles: Sequence[bytes]) -> bool:
+    overlap = max(map(len, needles)) - 1
+    previous = b""
+    remaining = box.size
+    with path.open("rb") as stream:
+        stream.seek(box.offset)
+        while remaining:
+            chunk = stream.read(min(1024 * 1024, remaining))
+            if not chunk:
+                break
+            data = previous + chunk
+            if any(needle in data for needle in needles):
+                return True
+            previous = data[-overlap:]
+            remaining -= len(chunk)
+    return False
+
+
+def detects_xiaomi(path: Path, layout: Mp4Layout | None = None) -> bool:
+    if path.suffix.lower() not in VIDEO_EXTENSIONS:
+        return False
+    current = layout or mp4_layout(path)
+    return any(
+        box_contains_any(path, box, XIAOMI_PREFIXES)
+        for kind in ("udta", "meta")
+        for box in direct_boxes(current, kind)
+    )
+
+
+def probe(path: Path) -> dict[str, Any]:
+    output = run([
+        require_tool("ffprobe"), "-v", "error", "-show_format", "-show_streams",
+        "-show_chapters", "-of", "json", str(path),
+    ]).stdout
+    try:
+        return json.loads(output)
+    except json.JSONDecodeError as error:
+        raise MediaError(f"ffprobe returned invalid JSON for {path}: {error}") from error
+
+
+def exif_json(
+    path: Path,
+    tags: Iterable[str] = IMPORTANT_TAGS,
+    *,
+    numeric: bool = True,
+    binary: bool = False,
+) -> dict[str, Any]:
+    command = [
+        require_tool("exiftool"), "-j", "-a", "-G1", "-s", "-api", "QuickTimeUTC=1",
+        "-api", "LargeFileSupport=1",
+    ]
+    if numeric:
+        command.append("-n")
+    if binary:
+        command.append("-b")
+    command.extend(tags)
+    command.append(str(path))
+    try:
+        values = json.loads(run(command).stdout)
+    except json.JSONDecodeError as error:
+        raise MediaError(f"ExifTool returned invalid JSON for {path}: {error}") from error
+    return values[0] if values else {}
+
+
+def normalize_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    return [str(item) for item in (value if isinstance(value, list) else [value])]
+
+
+def current_tags(metadata: dict[str, Any]) -> list[str]:
+    return normalize_list(metadata.get("XMP-digiKam:TagsList"))
+
+
+def gps_value(metadata: dict[str, Any]) -> tuple[float, float] | None:
+    pairs = (
+        ("Composite:GPSLatitude", "Composite:GPSLongitude", None, None),
+        ("XMP-exif:GPSLatitude", "XMP-exif:GPSLongitude", None, None),
+        ("GPS:GPSLatitude", "GPS:GPSLongitude", "GPS:GPSLatitudeRef", "GPS:GPSLongitudeRef"),
+    )
+    for latitude_key, longitude_key, latitude_ref_key, longitude_ref_key in pairs:
+        latitude = metadata.get(latitude_key)
+        longitude = metadata.get(longitude_key)
+        if latitude is None or longitude is None:
+            continue
+        try:
+            result = float(latitude), float(longitude)
+        except (TypeError, ValueError):
+            continue
+        if latitude_ref_key and str(metadata.get(latitude_ref_key, "")).upper() == "S":
+            result = -abs(result[0]), result[1]
+        if longitude_ref_key and str(metadata.get(longitude_ref_key, "")).upper() == "W":
+            result = result[0], -abs(result[1])
+        return result
+    return None
+
+
+def gps_groups(metadata: dict[str, Any]) -> frozenset[str]:
+    return frozenset(tag for tag in VIDEO_GPS_TAGS if tag in metadata)
+
+
+def gps_representations(metadata: dict[str, Any], kind: str) -> frozenset[str]:
+    if kind == "video":
+        return gps_groups(metadata)
+    representations: set[str] = set()
+    if "GPS:GPSLatitude" in metadata and "GPS:GPSLongitude" in metadata:
+        representations.add("EXIF")
+    if "XMP-exif:GPSLatitude" in metadata and "XMP-exif:GPSLongitude" in metadata:
+        representations.add("XMP-exif")
+    return frozenset(representations)
+
+
+def expected_gps_representations(
+    metadata: dict[str, Any], kind: str, overrides: Overrides
+) -> frozenset[str]:
+    existing = gps_representations(metadata, kind)
+    if overrides.gps is None:
+        return existing
+    if existing:
+        return existing
+    return frozenset({"EXIF" if kind == "image" else "Keys:GPSCoordinates"})
+
+
+def image_date_values(metadata: dict[str, Any]) -> dict[str, str]:
+    return {key: str(metadata[key]) for key in IMAGE_DATE_TAGS if key in metadata}
+
+
+def image_gps_values(metadata: dict[str, Any]) -> dict[str, tuple[float, float]]:
+    values: dict[str, tuple[float, float]] = {}
+    if "GPS:GPSLatitude" in metadata and "GPS:GPSLongitude" in metadata:
+        try:
+            latitude = float(metadata["GPS:GPSLatitude"])
+            longitude = float(metadata["GPS:GPSLongitude"])
+        except (TypeError, ValueError):
+            pass
+        else:
+            if str(metadata.get("GPS:GPSLatitudeRef", "")).upper() == "S":
+                latitude = -abs(latitude)
+            if str(metadata.get("GPS:GPSLongitudeRef", "")).upper() == "W":
+                longitude = -abs(longitude)
+            values["EXIF"] = (latitude, longitude)
+    if "XMP-exif:GPSLatitude" in metadata and "XMP-exif:GPSLongitude" in metadata:
+        try:
+            values["XMP-exif"] = (
+                float(metadata["XMP-exif:GPSLatitude"]),
+                float(metadata["XMP-exif:GPSLongitude"]),
+            )
+        except (TypeError, ValueError):
+            pass
+    return values
+
+
+def is_xiaomi_metadata_key(key: str) -> bool:
+    return "Android" in key or "Xiaomi" in key or key.endswith(":VideoFileType")
+
+
+def xiaomi_metadata_values(path: Path, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+    keys = [key for key in (metadata or exif_json(path)) if is_xiaomi_metadata_key(key)]
+    if not keys:
+        return {}
+    values = exif_json(path, (f"-{key}" for key in keys), binary=True)
+    return {key: values.get(key) for key in keys}
+
+
+def parse_gps(value: str) -> tuple[str, str]:
+    parts = [part.strip() for part in value.split(",")]
+    if len(parts) != 2 or not all(parts):
+        raise MediaError('GPS must use "latitude,longitude".')
+    try:
+        latitude, longitude = map(Decimal, parts)
+    except InvalidOperation as error:
+        raise MediaError(f"Invalid GPS coordinates: {value}") from error
+    if not latitude.is_finite() or not longitude.is_finite():
+        raise MediaError(f"Invalid GPS coordinates: {value}")
+    if not Decimal("-90") <= latitude <= Decimal("90"):
+        raise MediaError("Latitude must be between -90 and 90.")
+    if not Decimal("-180") <= longitude <= Decimal("180"):
+        raise MediaError("Longitude must be between -180 and 180.")
+    canonical = lambda number: "0" if number == 0 else format(number, "f")
+    return canonical(latitude), canonical(longitude)
+
+
+def parse_date(value: str) -> str:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise MediaError("Date must use YYYY-MM-DD.")
+    try:
+        parsed = dt.date.fromisoformat(value)
+    except ValueError as error:
+        raise MediaError(f"Invalid date: {value}") from error
+    if parsed.isoformat() != value:
+        raise MediaError(f"Invalid date: {value}")
+    return value
+
+
+def validate_tags(values: Iterable[str]) -> list[str]:
+    result: list[str] = []
+    for value in values:
+        tag = value.strip()
+        if not tag:
+            raise MediaError("Tags must not be empty.")
+        if tag not in result:
+            result.append(tag)
+    return result
+
+
+def apply_tag_changes(existing: list[str], overrides: Overrides) -> list[str]:
+    if overrides.tagsreplace:
+        return validate_tags(overrides.tagsreplace)
+    values = list(existing)
+    for tag in validate_tags(overrides.tagremove):
+        values = [item for item in values if item != tag]
+    for tag in validate_tags(overrides.tagadd):
+        if tag not in values:
+            values.append(tag)
+    return values
+
+
+def validate_overrides(overrides: Overrides) -> None:
+    if overrides.tagsreplace and (overrides.tagadd or overrides.tagremove):
+        raise MediaError("--tagsreplace cannot be combined with --tagadd or --tagremove.")
+    if overrides.gps is not None:
+        parse_gps(overrides.gps)
+    if overrides.date is not None:
+        parse_date(overrides.date)
+    validate_tags(overrides.tagadd)
+    validate_tags(overrides.tagremove)
+    validate_tags(overrides.tagsreplace)
+
+
+def replace_location_coordinates(value: str, latitude: str, longitude: str) -> str:
+    if not re.search(r"\bLat=[^ ]+", value) or not re.search(r"\bLon=[^ ]+", value):
+        raise MediaError("Could not safely update UserData:LocationInformation.")
+    value = re.sub(r"\bLat=[^ ]+", f"Lat={latitude}", value, count=1)
+    return re.sub(r"\bLon=[^ ]+", f"Lon={longitude}", value, count=1)
+
+
+def exif_write_base(path: Path, direct_edit: bool) -> list[str]:
+    return [
+        require_tool("exiftool"),
+        "-overwrite_original_in_place" if direct_edit else "-overwrite_original",
+        "-P", "-api", "LargeFileSupport=1",
+    ]
+
+
+def apply_overrides(path: Path, overrides: Overrides, *, direct_edit: bool) -> None:
+    validate_overrides(overrides)
+    if not overrides.requested:
+        return
+    kind = media_kind(path)
+    before = exif_json(path)
+    command = exif_write_base(path, direct_edit)
+    if overrides.gps is not None:
+        latitude, longitude = parse_gps(overrides.gps)
+        if kind == "image":
+            representations = gps_representations(before, kind) or frozenset({"EXIF"})
+            if "EXIF" in representations:
+                command.extend([
+                    f"-GPSLatitude={latitude.lstrip('-')}",
+                    f"-GPSLatitudeRef={'S' if latitude.startswith('-') else 'N'}",
+                    f"-GPSLongitude={longitude.lstrip('-')}",
+                    f"-GPSLongitudeRef={'W' if longitude.startswith('-') else 'E'}",
+                ])
+            if "XMP-exif" in representations:
+                command.extend([
+                    f"-XMP-exif:GPSLatitude={latitude}",
+                    f"-XMP-exif:GPSLongitude={longitude}",
+                ])
+        else:
+            groups = gps_groups(before) or frozenset({"Keys:GPSCoordinates"})
+            for group in sorted(groups):
+                if group == "UserData:LocationInformation":
+                    readable = exif_json(path, ("-UserData:LocationInformation",), numeric=False).get(group)
+                    if not isinstance(readable, str):
+                        raise MediaError("Could not read UserData:LocationInformation.")
+                    command.append(f"-{group}={replace_location_coordinates(readable, latitude, longitude)}")
+                else:
+                    command.append(f"-{group}={latitude}, {longitude}")
+    if overrides.date is not None:
+        date = parse_date(overrides.date)
+        exif_date = f"{date.replace('-', ':')} 12:00:00"
+        if kind == "image":
+            date_tags = image_date_values(before) or {
+                "ExifIFD:DateTimeOriginal": "",
+                "ExifIFD:CreateDate": "",
+            }
+            command.extend(f"-{tag}={exif_date}" for tag in date_tags)
+        else:
+            command.extend([
+                "-api", "QuickTimeUTC=1", f"-QuickTime:CreateDate={exif_date}Z",
+                f"-TrackCreateDate={exif_date}Z", f"-MediaCreateDate={exif_date}Z",
+            ])
+            if "Keys:CreationDate" in before:
+                command.append(f"-Keys:CreationDate={exif_date}+00:00")
+    if overrides.tagsreplace:
+        command.append("-XMP-digiKam:TagsList=")
+        command.extend(f"-XMP-digiKam:TagsList+={tag}" for tag in validate_tags(overrides.tagsreplace))
+    else:
+        command.extend(f"-XMP-digiKam:TagsList-={tag}" for tag in validate_tags(overrides.tagremove))
+        for tag in validate_tags(overrides.tagadd):
+            command.extend([f"-XMP-digiKam:TagsList-={tag}", f"-XMP-digiKam:TagsList+={tag}"])
+    command.append(str(path))
+    run(command)
+
+
+def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
+    kind = media_kind(target)
+    cleanup = exif_write_base(target, False)
+    if kind == "image":
+        cleanup.extend([
+            "-EXIF:All=", "-XMP:All=", "-IPTC:All=", "-ICC_Profile=",
+        ])
+    else:
+        cleanup.extend([
+            "-XMP:All=", "-QuickTime:CreateDate=", "-TrackCreateDate=",
+            "-MediaCreateDate=",
+            "-ItemList:GPSCoordinates=", "-Keys:GPSCoordinates=",
+            "-UserData:GPSCoordinates=", "-UserData:LocationInformation=",
+            "-Keys:CreationDate=", "-Keys:Make=", "-Keys:Model=",
+        ])
+    cleanup.append(str(target))
+    cleanup_result = run(cleanup, check=False)
+    cleanup_detail = (cleanup_result.stdout or "") + (cleanup_result.stderr or "")
+    if cleanup_result.returncode not in (0, 1) or (
+        cleanup_result.returncode == 1 and "Nothing to do" not in cleanup_detail
+    ):
+        raise MediaError(f"ExifTool metadata cleanup failed: {cleanup_detail.strip()}")
+
+    command = exif_write_base(target, False) + ["-TagsFromFile", str(source)]
+    if kind == "image":
+        command.extend([
+            "-EXIF:All", "-XMP:All", "-IPTC:All", "-ICC_Profile", "--Orientation",
+            "--ExifImageWidth", "--ExifImageHeight", "--ImageWidth", "--ImageHeight",
+            "--PixelXDimension", "--PixelYDimension",
+        ])
+    else:
+        command.extend([
+            "-XMP:All", "-QuickTime:CreateDate", "-TrackCreateDate", "-MediaCreateDate",
+            "-ItemList:GPSCoordinates", "-Keys:GPSCoordinates", "-UserData:GPSCoordinates",
+            "-UserData:LocationInformation", "-Keys:CreationDate", "-Keys:Make", "-Keys:Model",
+        ])
+    command.append(str(target))
+    result = run(command, check=False)
+    combined = (result.stdout or "") + (result.stderr or "")
+    if result.returncode not in (0, 1) or (result.returncode == 1 and "Nothing to do" not in combined):
+        raise MediaError(f"ExifTool metadata restoration failed: {combined.strip()}")
+
+
+def file_hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def restore_xiaomi_atoms(source: Path, target: Path) -> AtomBaseline:
+    mp4extract, mp4edit = require_tool("mp4extract"), require_tool("mp4edit")
+    source_layout, target_layout = mp4_layout(source), mp4_layout(target)
+    atoms: list[tuple[int, Box]] = []
+    for kind in ("udta", "meta"):
+        source_matches = direct_boxes(source_layout, kind)
+        target_matches = direct_boxes(target_layout, kind)
+        if len(source_matches) > 1 or len(target_matches) > 1:
+            raise MediaError(f"Multiple direct moov/{kind} boxes are not supported.")
+        if source_matches:
+            atoms.append((source_layout.moov_children.index(source_matches[0]), source_matches[0]))
+    if not atoms:
+        raise MediaError("Xiaomi metadata was detected without a restorable moov atom.")
+
+    metadata = exif_json(source)
+    hashes: dict[str, str] = {}
+    with tempfile.TemporaryDirectory(prefix="media-atoms-") as temporary:
+        work = Path(temporary)
+        atom_files: dict[str, Path] = {}
+        for _, box in atoms:
+            atom_file = work / f"source.{box.kind}"
+            run([mp4extract, f"moov/{box.kind}", str(source), str(atom_file)])
+            atom_files[box.kind] = atom_file
+            hashes[box.kind] = file_hash(atom_file)
+
+        commands: list[str] = []
+        remaining = len(target_layout.moov_children)
+        for kind in ("udta", "meta"):
+            if direct_boxes(target_layout, kind):
+                commands.extend(["--remove", f"moov/{kind}"])
+                remaining -= 1
+        inserted = 0
+        for source_position, box in sorted(atoms):
+            position = min(source_position, remaining + inserted)
+            commands.extend(["--insert", f"moov:{atom_files[box.kind]}:{position}"])
+            inserted += 1
+
+        edited = work / f"edited{target.suffix}"
+        run([mp4edit, *commands, str(target), str(edited)])
+        if not edited.is_file() or not edited.stat().st_size:
+            raise MediaError("Bento4 did not create a restored output.")
+        restored_layout = mp4_layout(edited)
+        for kind, expected_hash in hashes.items():
+            matches = direct_boxes(restored_layout, kind)
+            if len(matches) != 1:
+                raise MediaError(f"Restored output does not contain exactly one moov/{kind} box.")
+            extracted = work / f"restored.{kind}"
+            run([mp4extract, f"moov/{kind}", str(edited), str(extracted)])
+            if not filecmp.cmp(atom_files[kind], extracted, shallow=False):
+                raise MediaError(f"Restored moov/{kind} is not byte-identical to the source.")
+            if file_hash(extracted) != expected_hash:
+                raise MediaError(f"Restored moov/{kind} hash differs from the source.")
+        os.replace(edited, target)
+
+    return AtomBaseline(hashes, gps_groups(metadata), "Keys:CreationDate" in metadata)
+
+
+def verify_final_atoms(source: Path, target: Path, baseline: AtomBaseline, overrides: Overrides) -> None:
+    allowed: set[str] = set()
+    if overrides.gps is not None:
+        groups = baseline.gps_groups or frozenset({"Keys:GPSCoordinates"})
+        if any(group.startswith("Keys:") for group in groups):
+            allowed.add("meta")
+        if any(not group.startswith("Keys:") for group in groups):
+            allowed.add("udta")
+    if overrides.date is not None and baseline.has_keys_creation_date:
+        allowed.add("meta")
+    layout = mp4_layout(target)
+    for kind, expected_hash in baseline.hashes.items():
+        matches = direct_boxes(layout, kind)
+        if len(matches) != 1:
+            raise MediaError(f"Final output does not contain exactly one moov/{kind} box.")
+        if kind not in allowed and box_hash(target, matches[0]) != expected_hash:
+            raise MediaError(f"Final moov/{kind} differs without a relevant override.")
+
+    source_values = xiaomi_metadata_values(source)
+    target_values = xiaomi_metadata_values(target)
+    for key, value in source_values.items():
+        if target_values.get(key) != value:
+            raise MediaError(f"Final Xiaomi/Android metadata differs: {key}")
+
+
+def stream_rotation(stream: dict[str, Any]) -> float:
+    for side_data in stream.get("side_data_list", []):
+        if "rotation" in side_data:
+            try:
+                return float(side_data["rotation"])
+            except (TypeError, ValueError):
+                pass
+    try:
+        return float(stream.get("tags", {}).get("rotate", 0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def video_stream(data: dict[str, Any]) -> dict[str, Any] | None:
+    return next(iter(video_streams(data)), None)
+
+
+def video_streams(data: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+    return tuple(item for item in data.get("streams", []) if item.get("codec_type") == "video")
+
+
+def effective_dimensions(stream: dict[str, Any]) -> tuple[int, int]:
+    width, height = int(stream.get("width") or 0), int(stream.get("height") or 0)
+    return (height, width) if int(round(abs(stream_rotation(stream)))) % 180 == 90 else (width, height)
+
+
+def capture_date(metadata: dict[str, Any], kind: str) -> str | None:
+    keys = (
+        IMAGE_DATE_TAGS
+        if kind == "image" else ("QuickTime:CreateDate",)
+    )
+    return next((str(metadata[key]) for key in keys if key in metadata), None)
+
+
+def is_noon_capture_date(value: str | None, date: str, kind: str) -> bool:
+    expected = f"{parse_date(date).replace('-', ':')} 12:00:00"
+    if value is None or kind == "image":
+        return value is not None and value.startswith(expected)
+    match = re.fullmatch(
+        r"(\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2})(Z|[+-]\d{2}:\d{2})?",
+        value,
+    )
+    if match is None:
+        return False
+    parsed = dt.datetime.strptime(match.group(1), "%Y:%m:%d %H:%M:%S")
+    zone = match.group(2)
+    if zone and zone != "Z":
+        sign = 1 if zone[0] == "+" else -1
+        hours, minutes = map(int, zone[1:].split(":"))
+        parsed = parsed.replace(tzinfo=dt.timezone(sign * dt.timedelta(hours=hours, minutes=minutes)))
+    else:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    expected_utc = dt.datetime.combine(dt.date.fromisoformat(date), dt.time(12), dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc) == expected_utc
+
+
+def date_values(metadata: dict[str, Any], kind: str) -> dict[str, str]:
+    if kind == "image":
+        return image_date_values(metadata)
+    names = {"CreateDate", "TrackCreateDate", "MediaCreateDate", "CreationDate"}
+    return {
+        key: str(value)
+        for key, value in metadata.items()
+        if key.rsplit(":", 1)[-1] in names
+    }
+
+
+def camera_values(metadata: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in metadata.items()
+        if key.endswith((":Make", ":Model"))
+    }
+
+
+def numeric_time(value: Any) -> float | None:
+    try:
+        result = float(value)
+    except (TypeError, ValueError):
+        return None
+    return result if math.isfinite(result) else None
+
+
+def time_base_seconds(value: Any) -> float | None:
+    try:
+        result = float(Fraction(str(value)))
+    except (ValueError, ZeroDivisionError):
+        return None
+    return result if math.isfinite(result) and result > 0 else None
+
+
+def stream_timing_tolerance(
+    source_stream: dict[str, Any], target_stream: dict[str, Any]
+) -> float:
+    time_bases = (
+        time_base_seconds(source_stream.get("time_base")),
+        time_base_seconds(target_stream.get("time_base")),
+    )
+    candidates = (TIMING_ROUNDING_TOLERANCE,) + tuple(
+        value for value in time_bases if value is not None
+    )
+    return max(candidates)
+
+
+def compare_video_probes(
+    source_probe: dict[str, Any],
+    target_probe: dict[str, Any],
+    mode: str,
+    expected_dimensions: tuple[int, int] | None = None,
+) -> list[str]:
+    errors: list[str] = []
+    source_streams = list(source_probe.get("streams", []))
+    target_streams = list(target_probe.get("streams", []))
+    if len(source_streams) != len(target_streams):
+        errors.append(f"Stream count differs: {len(source_streams)} -> {len(target_streams)}")
+        return errors
+
+    for position, (source, target) in enumerate(zip(source_streams, target_streams)):
+        source_type, target_type = source.get("codec_type"), target.get("codec_type")
+        if source_type != target_type:
+            errors.append(
+                f"Stream {position} type differs: {source_type} -> {target_type}"
+            )
+            continue
+        source_codec, target_codec = source.get("codec_name"), target.get("codec_name")
+        if mode == "remux" or source_type != "video":
+            if source_codec != target_codec:
+                errors.append(
+                    f"Stream {position} codec differs: {source_codec} -> {target_codec}"
+                )
+        elif mode == "hevc" and target_codec != "hevc":
+            errors.append(f"Stream {position} is not HEVC: {target_codec}")
+
+        if source_type == "video":
+            for name in COLOR_FIELDS:
+                value = source.get(name)
+                if value is not None and target.get(name) != value:
+                    errors.append(
+                        f"Video stream {position} {name} differs: {value} -> {target.get(name)}"
+                    )
+            source_dimensions = effective_dimensions(source)
+            target_dimensions = effective_dimensions(target)
+            dimensions = expected_dimensions if mode == "hevc" else source_dimensions
+            if mode in {"hevc", "remux"} and dimensions != target_dimensions:
+                errors.append(
+                    f"Video dimensions differ: expected {dimensions}, got {target_dimensions}"
+                )
+            elif mode == "verify" and (source_dimensions[0] > source_dimensions[1]) != (
+                target_dimensions[0] > target_dimensions[1]
+            ):
+                errors.append(
+                    f"Displayed orientation differs: {source_dimensions} -> {target_dimensions}"
+                )
+            source_frames, target_frames = source.get("nb_frames"), target.get("nb_frames")
+            if source_frames is not None and target_frames != source_frames:
+                errors.append(
+                    f"Frame count differs: {source_frames} -> {target_frames}"
+                )
+
+        copied_stream = mode == "remux" or source_type != "video"
+        if copied_stream and source.get("time_base") != target.get("time_base"):
+            errors.append(
+                f"Stream {position} time base differs: "
+                f"{source.get('time_base')} -> {target.get('time_base')}"
+            )
+        for field in ("start_time", "duration"):
+            source_value = numeric_time(source.get(field))
+            target_value = numeric_time(target.get(field))
+            tolerance = stream_timing_tolerance(source, target)
+            if source_value is not None and (
+                target_value is None
+                or not math.isclose(
+                    source_value, target_value, rel_tol=0.0, abs_tol=tolerance
+                )
+            ):
+                errors.append(
+                    f"Stream {position} {field} differs: {source_value} -> {target_value}"
+                )
+
+    source_duration = numeric_time(source_probe.get("format", {}).get("duration"))
+    target_duration = numeric_time(target_probe.get("format", {}).get("duration"))
+    if source_duration is not None and (
+        target_duration is None
+        or not math.isclose(
+            source_duration,
+            target_duration,
+            rel_tol=0.0,
+            abs_tol=TIMING_ROUNDING_TOLERANCE,
+        )
+    ):
+        errors.append(f"Duration differs: {source_duration} -> {target_duration}")
+
+    source_chapters = source_probe.get("chapters", [])
+    target_chapters = target_probe.get("chapters", [])
+    if len(source_chapters) != len(target_chapters):
+        errors.append(f"Chapter count differs: {len(source_chapters)} -> {len(target_chapters)}")
+    return errors
+
+
+def compare_metadata(
+    source: Path,
+    target: Path,
+    overrides: Overrides,
+    mode: str,
+    expected_dimensions: tuple[int, int] | None = None,
+) -> list[str]:
+    errors: list[str] = []
+    kind = media_kind(source)
+    source_meta, target_meta = exif_json(source), exif_json(target)
+    expected_gps = (
+        tuple(map(float, parse_gps(overrides.gps)))
+        if overrides.gps is not None
+        else gps_value(source_meta)
+    )
+    actual_gps = gps_value(target_meta)
+    if expected_gps is None and actual_gps is not None:
+        errors.append(f"Unexpected GPS coordinates: {actual_gps}")
+    elif expected_gps is not None and (
+        actual_gps is None or any(
+            not math.isclose(left, right, abs_tol=1e-7)
+            for left, right in zip(expected_gps, actual_gps)
+        )
+    ):
+        errors.append(f"GPS differs: expected {expected_gps}, got {actual_gps}")
+    expected_representations = expected_gps_representations(source_meta, kind, overrides)
+    actual_representations = gps_representations(target_meta, kind)
+    if actual_representations != expected_representations:
+        errors.append(
+            "GPS representations differ: "
+            f"expected {sorted(expected_representations)}, got {sorted(actual_representations)}"
+        )
+    if kind == "image" and expected_gps is not None:
+        for representation, value in image_gps_values(target_meta).items():
+            if any(
+                not math.isclose(left, right, abs_tol=1e-7)
+                for left, right in zip(expected_gps, value)
+            ):
+                errors.append(
+                    f"{representation} GPS differs: expected {expected_gps}, got {value}"
+                )
+
+    expected_tags = apply_tag_changes(current_tags(source_meta), overrides)
+    if current_tags(target_meta) != expected_tags:
+        errors.append(f"Tags differ: expected {expected_tags}, got {current_tags(target_meta)}")
+
+    actual_date = capture_date(target_meta, kind)
+    if overrides.date is not None:
+        expected_date = f"{parse_date(overrides.date).replace('-', ':')} 12:00:00"
+        if not is_noon_capture_date(actual_date, overrides.date, kind):
+            errors.append(f"Capture date differs: expected {expected_date}, got {actual_date}")
+        if kind == "image":
+            expected_date_tags = frozenset(image_date_values(source_meta)) or frozenset({
+                "ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate",
+            })
+            actual_dates = image_date_values(target_meta)
+            if frozenset(actual_dates) != expected_date_tags:
+                errors.append(
+                    "Image date representations differ: "
+                    f"expected {sorted(expected_date_tags)}, got {sorted(actual_dates)}"
+                )
+            for tag, value in actual_dates.items():
+                if not value.startswith(expected_date):
+                    errors.append(f"Image date differs in {tag}: {value}")
+    else:
+        expected_dates = date_values(source_meta, kind)
+        actual_dates = date_values(target_meta, kind)
+        if actual_dates != expected_dates:
+            errors.append(f"Capture dates differ: expected {expected_dates}, got {actual_dates}")
+
+    source_camera, target_camera = camera_values(source_meta), camera_values(target_meta)
+    if target_camera != source_camera:
+        errors.append(f"Camera metadata differs: expected {source_camera}, got {target_camera}")
+    source_preview = "UserData:PreviewImage" in source_meta
+    target_preview = "UserData:PreviewImage" in target_meta
+    if target_preview != source_preview:
+        errors.append(
+            f"PreviewImage presence differs: expected {source_preview}, got {target_preview}"
+        )
+    source_xiaomi = xiaomi_metadata_values(source, source_meta)
+    target_xiaomi = xiaomi_metadata_values(target, target_meta)
+    if target_xiaomi != source_xiaomi:
+        errors.append("Xiaomi/Android metadata differs")
+
+    if kind == "video":
+        source_probe, target_probe = probe(source), probe(target)
+        if mode in {"hevc", "remux", "verify"}:
+            errors.extend(
+                compare_video_probes(
+                    source_probe,
+                    target_probe,
+                    mode,
+                    expected_dimensions=expected_dimensions,
+                )
+            )
+        if mode in {"hevc", "remux"} and mp4_layout(target).faststart is not True:
+            errors.append("Output is not faststart")
+    return errors
+
+
+def infer_verify_mode(source: Path, target: Path) -> str:
+    if media_kind(source) != "video":
+        return "copy"
+    source_video, target_video = video_stream(probe(source)), video_stream(probe(target))
+    if source_video is None or target_video is None:
+        raise MediaError("Could not infer verification mode without video streams.")
+    source_codec = source_video.get("codec_name")
+    target_codec = target_video.get("codec_name")
+    if source_codec != "hevc" and target_codec == "hevc":
+        return "hevc"
+    if source_codec == target_codec:
+        return "remux"
+    raise MediaError(
+        "Could not infer verification mode; use --mode hevc, remux, or metadata."
+    )
+
+
+def verify_files(
+    source: Path | str,
+    target: Path | str,
+    *,
+    overrides: Overrides | None = None,
+    mode: str = "auto",
+    expected_dimensions: tuple[int, int] | None = None,
+    max_long_edge: int | None = None,
+) -> None:
+    source_path, target_path = require_file(source, "Source"), require_file(target, "Output")
+    if media_kind(source_path) != media_kind(target_path):
+        raise MediaError("Source and output must both be images or both be videos.")
+    resolved_mode = infer_verify_mode(source_path, target_path) if mode == "auto" else mode
+    if resolved_mode == "metadata":
+        resolved_mode = "copy"
+    if max_long_edge is not None and resolved_mode != "hevc":
+        raise MediaError("--maxlongedge is only valid for HEVC verification.")
+    if max_long_edge is not None and max_long_edge < 2:
+        raise MediaError("--maxlongedge must be at least 2 pixels.")
+    if resolved_mode == "hevc" and expected_dimensions is None:
+        source_video = video_stream(probe(source_path))
+        if source_video is None:
+            raise MediaError("HEVC verification requires a source video stream.")
+        expected_dimensions = expected_hevc_dimensions(source_video, max_long_edge)
+    errors = compare_metadata(
+        source_path,
+        target_path,
+        overrides or Overrides(),
+        resolved_mode,
+        expected_dimensions=expected_dimensions,
+    )
+    if errors:
+        raise MediaError("Verification failed:\n  - " + "\n  - ".join(errors))
+    print("Verification: OK")
+
+
+def validate_output_path(source: Path, value: str | Path, force: bool) -> Path:
+    requested = Path(value).expanduser()
+    output = requested.parent.resolve() / requested.name
+    if os.path.lexists(output) and output.is_symlink():
+        raise MediaError(f"Refusing a symbolic-link output: {output}")
+    if output == source or (output.exists() and os.path.samefile(source, output)):
+        raise MediaError("Source and output must be different files.")
+    if os.path.lexists(output) and not force:
+        raise MediaError(f"Output already exists; use --force to replace it: {output}")
+    if not output.parent.is_dir():
+        raise MediaError(f"Output directory does not exist: {output.parent}")
+    return output
+
+
+def temporary_output(output: Path) -> Path:
+    descriptor, name = tempfile.mkstemp(
+        prefix=f".{output.stem}.media-", suffix=output.suffix, dir=output.parent
+    )
+    os.close(descriptor)
+    return Path(name)
+
+
+def publish(temporary: Path, output: Path, force: bool) -> None:
+    if os.path.lexists(output) and not force:
+        raise MediaError(f"Output appeared before publication; refusing to replace it: {output}")
+    os.replace(temporary, output)
+
+
+def format_elapsed(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def parse_ffmpeg_time(value: str | None) -> float | None:
+    if value is None:
+        return None
+    match = re.fullmatch(r"(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)", value.strip())
+    if match is None:
+        return None
+    hours, minutes, seconds = match.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def estimated_remaining(
+    duration_seconds: float | None,
+    processed_time: str | None,
+    speed: str | None,
+) -> float | None:
+    processed_seconds = parse_ffmpeg_time(processed_time)
+    speed_text = (speed or "").strip()
+    speed_value = numeric_time(speed_text[:-1] if speed_text.endswith("x") else speed_text)
+    if (
+        duration_seconds is None
+        or duration_seconds <= 0
+        or processed_seconds is None
+        or speed_value is None
+        or speed_value <= 0
+    ):
+        return None
+    return max(0.0, duration_seconds - processed_seconds) / speed_value
+
+
+def ffmpeg_run(
+    arguments: Sequence[str],
+    *,
+    label: str = "Processing",
+    duration_seconds: float | None = None,
+    show_eta: bool = False,
+) -> None:
+    command = [
+        require_tool("ffmpeg"), "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-stats_period", "1", "-progress", "pipe:2", "-nostats", *arguments,
+    ]
+    print(f"FFmpeg: {shlex.join(command)}")
+    started = time.monotonic()
+    progress: dict[str, str] = {}
+    diagnostics: list[str] = []
+    interactive = sys.stderr.isatty()
+    terminal_width = max(1, shutil.get_terminal_size(fallback=(120, 24)).columns - 1)
+    progress_keys = {
+        "bitrate", "drop_frames", "dup_frames", "fps", "frame", "out_time",
+        "out_time_ms", "out_time_us", "progress", "speed", "total_size",
+    }
+    try:
+        process = subprocess.Popen(
+            command,
+            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            bufsize=1,
+        )
+    except OSError as error:
+        raise MediaError(f"Could not run {command[0]}: {error}") from error
+
+    assert process.stderr is not None
+    try:
+        for raw_line in process.stderr:
+            line = raw_line.rstrip("\r\n")
+            key, separator, value = line.partition("=")
+            if separator and key in progress_keys:
+                progress[key] = value
+                if key == "progress":
+                    parts = [f"{label}: elapsed {format_elapsed(time.monotonic() - started)}"]
+                    if show_eta:
+                        remaining = estimated_remaining(
+                            duration_seconds, progress.get("out_time"), progress.get("speed")
+                        )
+                        parts.append(
+                            f"eta {format_elapsed(remaining) if remaining is not None else '--:--:--'}"
+                        )
+                    if progress.get("out_time") not in {None, "N/A"}:
+                        media_seconds = parse_ffmpeg_time(progress["out_time"])
+                        if media_seconds is not None:
+                            parts.append(f"media {format_elapsed(media_seconds)}")
+                    for name, display in (("frame", "frame"), ("fps", "fps"), ("speed", "speed")):
+                        if progress.get(name) not in {None, "N/A"}:
+                            parts.append(f"{display} {progress[name]}")
+                    status = " | ".join(parts)
+                    if interactive:
+                        visible_status = status[:terminal_width]
+                        print(
+                            f"\x1b[2K\r{visible_status}",
+                            end="",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+            elif line:
+                diagnostics.append(line)
+    finally:
+        process.stderr.close()
+
+    returncode = process.wait()
+    final = f"{label} {'complete' if returncode == 0 else 'failed'}: elapsed {format_elapsed(time.monotonic() - started)}"
+    prefix = "\x1b[2K\r" if interactive else ""
+    print(f"{prefix}{final}", file=sys.stderr, flush=True)
+    if returncode:
+        detail = "\n".join(diagnostics[-50:]).strip()
+        raise MediaError(
+            f"Command failed ({returncode}): {shlex.join(command)}"
+            + (f"\n{detail}" if detail else "")
+        )
+
+
+def assert_hevc_supported(data: dict[str, Any]) -> None:
+    streams = video_streams(data)
+    if not streams:
+        raise MediaError("HEVC conversion requires a video stream.")
+    if len(streams) != 1:
+        raise MediaError("The HEVC preset requires exactly one video stream.")
+    stream = streams[0]
+    rotation_values = [
+        item["rotation"] for item in stream.get("side_data_list", []) if "rotation" in item
+    ]
+    if "rotate" in stream.get("tags", {}):
+        rotation_values.append(stream["tags"]["rotate"])
+    try:
+        rotation = float(rotation_values[0]) if rotation_values else 0.0
+    except (TypeError, ValueError) as error:
+        raise MediaError("Malformed video rotation metadata.") from error
+    if not math.isfinite(rotation):
+        raise MediaError("Malformed video rotation metadata.")
+    if not math.isclose(rotation % 90, 0, abs_tol=1e-6):
+        raise MediaError(f"Unsupported non-right-angle rotation: {rotation}")
+    side_types = {str(item.get("side_data_type", "")).lower() for item in stream.get("side_data_list", [])}
+    if stream.get("color_transfer") in {"arib-std-b67", "smpte2084"} or any(
+        "dovi" in item or "mastering display" in item for item in side_types
+    ):
+        raise MediaError("The HEVC preset refuses HDR/Dolby Vision.")
+    if stream.get("codec_name") == "hevc":
+        raise MediaError("Input already uses HEVC; use `media remux INPUT OUTPUT`.")
+    pixel_format = str(stream.get("pix_fmt", ""))
+    alpha_prefixes = ("abgr", "argb", "ayuv", "bgra", "gbrap", "rgba", "ya", "yuva")
+    if pixel_format.startswith(alpha_prefixes) or pixel_format == "pal8":
+        raise MediaError("The HEVC preset does not support alpha video.")
+    if pixel_format not in HEVC_SOURCE_PIXEL_FORMATS:
+        raise MediaError(
+            f"The HEVC preset refuses source pixel format {pixel_format or 'unknown'}; "
+            "conversion to 4:2:0 10-bit could discard chroma or bit-depth information."
+        )
+
+
+def expected_hevc_dimensions(
+    source_stream: dict[str, Any], max_long_edge: int | None
+) -> tuple[int, int]:
+    width, height = effective_dimensions(source_stream)
+    if width <= 0 or height <= 0:
+        raise MediaError("Could not determine source video dimensions.")
+    if max_long_edge is None or max(width, height) <= max_long_edge:
+        return width, height
+    scale = max_long_edge / max(width, height)
+    return tuple(max(2, math.floor(value * scale / 2) * 2) for value in (width, height))
+
+
+def remux_arguments(source: Path, target: Path) -> list[str]:
+    return [
+        "-y", "-i", str(source), "-map", "0", "-map_metadata", "0",
+        "-map_chapters", "0", "-c", "copy", "-movflags",
+        "+faststart+use_metadata_tags", str(target),
+    ]
+
+
+def hevc_arguments(
+    source: Path, target: Path, max_long_edge: int | None = None
+) -> list[str]:
+    arguments = [
+        "-y", "-i", str(source), "-map", "0", "-map_metadata", "0",
+        "-map_chapters", "0", "-c", "copy", "-c:v:0", "libx265",
+        "-preset:v:0", HEVC_PRESET, "-crf:v:0", str(HEVC_CRF),
+        "-pix_fmt:v:0", HEVC_PIXEL_FORMAT, "-tag:v:0", "hvc1",
+        "-fps_mode:v:0", "passthrough", "-enc_time_base:v:0", "demux",
+    ]
+    if max_long_edge is not None:
+        scale = (
+            f"scale=w='min({max_long_edge},iw)':h='min({max_long_edge},ih)':"
+            "force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1"
+        )
+        arguments.extend(["-filter:v:0", scale])
+    arguments.extend(["-movflags", "+faststart+use_metadata_tags", str(target)])
+    return arguments
+
+
+def format_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024 or unit == "TiB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.2f} {unit}"
+        value /= 1024
+    raise AssertionError("unreachable")
+
+
+def size_summary(source_size: int, output_size: int) -> str:
+    if source_size <= 0:
+        change = "change unavailable"
+    else:
+        percentage = abs(output_size - source_size) * 100 / source_size
+        direction = "smaller" if output_size < source_size else "larger"
+        change = f"{percentage:.1f}% {direction}" if output_size != source_size else "same size"
+    return f"Size: {format_size(source_size)} -> {format_size(output_size)} ({change})"
+
+
+def transform(
+    source_value: str | Path,
+    output_value: str | Path,
+    *,
+    mode: str,
+    overrides: Overrides,
+    force: bool,
+    max_long_edge: int | None = None,
+) -> None:
+    source = require_file(source_value, "Source")
+    source_kind = media_kind(source)
+    if source_kind != "video":
+        raise MediaError("FFmpeg transformations support videos only.")
+    output = validate_output_path(source, output_value, force)
+    if media_kind(output) != source_kind:
+        raise MediaError("Input and output must both be images or both be videos.")
+    validate_overrides(overrides)
+    temporary = temporary_output(output)
+    baseline: AtomBaseline | None = None
+    expected_dimensions: tuple[int, int] | None = None
+    try:
+        layout = mp4_layout(source) if source.suffix.lower() in VIDEO_EXTENSIONS else None
+        xiaomi = bool(layout and detects_xiaomi(source, layout))
+        skip = (
+            mode == "remux" and layout is not None and layout.faststart is True
+            and source.suffix.lower() == output.suffix.lower() and not overrides.requested
+        )
+        if skip:
+            print("Remux skipped: source is already faststart.")
+            shutil.copyfile(source, temporary)
+        else:
+            if xiaomi:
+                require_tool("mp4extract")
+                require_tool("mp4edit")
+            duration_seconds: float | None = None
+            if mode == "remux":
+                arguments = remux_arguments(source, temporary)
+            elif mode == "hevc":
+                source_probe = probe(source)
+                assert_hevc_supported(source_probe)
+                duration_seconds = numeric_time(source_probe.get("format", {}).get("duration"))
+                if max_long_edge is not None and max_long_edge < 2:
+                    raise MediaError("--maxlongedge must be at least 2 pixels.")
+                source_stream = video_stream(source_probe)
+                assert source_stream is not None
+                expected_dimensions = expected_hevc_dimensions(source_stream, max_long_edge)
+                arguments = hevc_arguments(source, temporary, max_long_edge)
+            else:
+                raise MediaError(f"Unknown transform mode: {mode}")
+            ffmpeg_run(
+                arguments,
+                label="Encoding" if mode == "hevc" else "Remuxing",
+                duration_seconds=duration_seconds,
+                show_eta=mode == "hevc",
+            )
+            probe(temporary)
+            copy_metadata_with_exiftool(source, temporary)
+            if xiaomi:
+                baseline = restore_xiaomi_atoms(source, temporary)
+            apply_overrides(temporary, overrides, direct_edit=False)
+            if baseline:
+                verify_final_atoms(source, temporary, baseline, overrides)
+        verify_files(
+            source,
+            temporary,
+            overrides=overrides,
+            mode=mode,
+            expected_dimensions=expected_dimensions,
+        )
+        source_size, output_size = source.stat().st_size, temporary.stat().st_size
+        publish(temporary, output, force)
+        print(f"Output: {output}")
+        if mode == "hevc":
+            print(size_summary(source_size, output_size))
+            if output_size >= source_size:
+                print("Warning: HEVC output is not smaller than the source.", file=sys.stderr)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def metadata_copy(source_value: str | Path, target_value: str | Path) -> None:
+    source = require_file(source_value, "Source")
+    target = require_writable_file(target_value, "Target")
+    if source == target or os.path.samefile(source, target):
+        raise MediaError("Source and target must be different files.")
+    if media_kind(source) != media_kind(target):
+        raise MediaError("Source and target must both be images or both be videos.")
+    target_identity = file_identity(target)
+    temporary = temporary_output(target)
+    try:
+        shutil.copy2(target, temporary)
+        copy_metadata_with_exiftool(source, temporary)
+        baseline = None
+        if source.suffix.lower() in VIDEO_EXTENSIONS and detects_xiaomi(source):
+            baseline = restore_xiaomi_atoms(source, temporary)
+        if baseline:
+            verify_final_atoms(source, temporary, baseline, Overrides())
+        verify_files(source, temporary, mode="copy")
+        if target.is_symlink() or file_identity(target) != target_identity:
+            raise MediaError(f"Target changed before publication: {target}")
+        os.replace(temporary, target)
+        print(f"Metadata copied to: {target}")
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def file_identity(path: Path) -> tuple[int, int, int, int]:
+    stat = path.stat(follow_symlinks=False)
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
+    path = require_writable_file(path_value)
+    media_kind(path)
+    validate_overrides(overrides)
+    if not overrides.requested:
+        raise MediaError("media edit requires at least one metadata change.")
+    identity = file_identity(path)
+    temporary = temporary_output(path)
+    try:
+        shutil.copy2(path, temporary)
+        apply_overrides(temporary, overrides, direct_edit=False)
+        errors = compare_metadata(path, temporary, overrides, mode="edit")
+        if errors:
+            raise MediaError("Metadata edit verification failed:\n  - " + "\n  - ".join(errors))
+        return PreparedEdit(path, temporary, identity)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
+    backups: list[tuple[Path, Path]] = []
+    try:
+        for item in prepared:
+            if item.path.is_symlink() or file_identity(item.path) != item.identity:
+                raise MediaError(f"File changed before publication: {item.path}")
+            backup = temporary_output(item.path)
+            os.replace(item.path, backup)
+            backups.append((item.path, backup))
+            os.replace(item.temporary, item.path)
+    except BaseException as error:
+        rollback_errors: list[str] = []
+        for path, backup in reversed(backups):
+            try:
+                os.replace(backup, path)
+            except OSError as rollback_error:
+                rollback_errors.append(f"{path}: {rollback_error}")
+        if rollback_errors:
+            raise MediaError(
+                f"Edit publication failed: {error}\nRollback also failed:\n  - "
+                + "\n  - ".join(rollback_errors)
+            ) from error
+        if isinstance(error, MediaError):
+            raise
+        if not isinstance(error, Exception):
+            raise
+        raise MediaError(f"Edit publication failed: {error}") from error
+    else:
+        for _, backup in backups:
+            try:
+                backup.unlink(missing_ok=True)
+            except OSError as error:
+                print(f"Warning: could not remove edit backup {backup}: {error}", file=sys.stderr)
+    finally:
+        for item in prepared:
+            item.temporary.unlink(missing_ok=True)
+
+
+def edit_file(path_value: str | Path, overrides: Overrides) -> None:
+    prepared = prepare_edit(path_value, overrides)
+    publish_edits((prepared,))
+    print(f"Updated: {prepared.path}")
+
+
+def edit_directory(directory_value: str | Path, overrides: Overrides) -> None:
+    directory = Path(directory_value).expanduser().resolve()
+    if not directory.is_dir():
+        raise MediaError(f"Directory not found: {directory}")
+    validate_overrides(overrides)
+    if not overrides.requested:
+        raise MediaError("Directory editing requires at least one metadata change.")
+    files = sorted(
+        path for path in directory.iterdir()
+        if not path.is_symlink()
+        and path.is_file()
+        and path.suffix.lower() in MEDIA_EXTENSIONS
+    )
+    if not files:
+        raise MediaError(f"No supported media files found in: {directory}")
+    print(f"Updating {len(files)} media file(s) in: {directory}")
+    prepared: list[PreparedEdit] = []
+    try:
+        for path in files:
+            prepared.append(prepare_edit(path, overrides))
+        publish_edits(prepared)
+    finally:
+        for item in prepared:
+            item.temporary.unlink(missing_ok=True)
+    for item in prepared:
+        print(f"Updated: {item.path}")
+
+
+def inspect_file(path_value: str | Path, *, show_all: bool, validate: bool) -> None:
+    path = require_file(path_value)
+    kind, data = media_kind(path), probe(path)
+    print(f"File: {path}\nType: {kind}\nSize: {path.stat().st_size} bytes")
+    if path.suffix.lower() in VIDEO_EXTENSIONS:
+        layout = mp4_layout(path)
+        status = "not applicable (fragmented)" if layout.fragmented else "yes" if layout.faststart else "no"
+        print("Boxes: " + " -> ".join(box.kind for box in layout.top_level))
+        print(f"Fragmented: {'yes' if layout.fragmented else 'no'}")
+        print(f"Faststart: {status}")
+        print(f"Xiaomi/Android atoms: {'yes' if detects_xiaomi(path, layout) else 'no'}")
+    format_data = data.get("format", {})
+    if format_data.get("duration") is not None:
+        print(f"Duration: {format_data['duration']} s")
+    if format_data.get("bit_rate") is not None:
+        print(f"Bitrate: {format_data['bit_rate']} bit/s")
+    for stream in data.get("streams", []):
+        details = [f"stream {stream.get('index', '?')}", stream.get("codec_type", "unknown"), stream.get("codec_name", "unknown")]
+        if stream.get("codec_type") == "video":
+            width, height = effective_dimensions(stream)
+            details.extend([
+                f"stored={stream.get('width')}x{stream.get('height')}", f"display={width}x{height}",
+                f"rotation={stream_rotation(stream):g}", f"pix_fmt={stream.get('pix_fmt', 'unknown')}",
+                f"fps={stream.get('avg_frame_rate', 'unknown')}",
+                "color=" + "/".join(str(stream.get(field, "unknown")) for field in COLOR_FIELDS),
+            ])
+        elif stream.get("codec_type") == "audio":
+            details.extend([f"rate={stream.get('sample_rate', 'unknown')}", f"channels={stream.get('channels', 'unknown')}"])
+        if stream.get("bit_rate") is not None:
+            details.append(f"bitrate={stream['bit_rate']}")
+        print("Stream: " + ", ".join(details))
+    exiftool = require_tool("exiftool")
+    print("\nMetadata:", flush=True)
+    command = [exiftool, "-a", "-G1", "-s", "-api", "QuickTimeUTC=1", "-api", "LargeFileSupport=1"]
+    if not show_all:
+        command.extend(["-n", *IMPORTANT_TAGS])
+    run([*command, str(path)], capture=False)
+    if validate:
+        print("\nValidation:", flush=True)
+        run([exiftool, "-validate", "-warning", "-error", "-a", "-G1", "-s", "-api", "LargeFileSupport=1", str(path)], capture=False)
+
+
+def show_gps(path_value: str | Path) -> None:
+    path = require_file(path_value)
+    run([require_tool("exiftool"), "-a", "-G1", "-s", "-n", "-GPS*", "-LocationInformation", str(path)], capture=False)
+
+
+def missing_gps(directory_value: str | Path) -> None:
+    directory = Path(directory_value).expanduser().resolve()
+    if not directory.is_dir():
+        raise MediaError(f"Directory not found: {directory}")
+    command = [
+        require_tool("exiftool"), "-q", "-if",
+        "not (defined $GPSLatitude and defined $GPSLongitude)", "-p", "$Directory/$FileName",
+    ]
+    for extension in sorted(MEDIA_EXTENSIONS):
+        command.extend(["-ext", extension.lstrip(".")])
+    run([*command, str(directory)], capture=False)
+
+
+def add_override_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--gps")
+    parser.add_argument("--date")
+    parser.add_argument(
+        "-t", "--tag", "--tags", "--tagadd",
+        dest="tagadd", action="append", default=[], metavar="TAG",
+    )
+    parser.add_argument("--tagremove", action="append", default=[], metavar="TAG")
+    parser.add_argument("--tagsreplace", action="append", default=[], metavar="TAG")
+
+
+def overrides_from_args(args: argparse.Namespace) -> Overrides:
+    return Overrides(
+        gps=getattr(args, "gps", None), date=getattr(args, "date", None),
+        tagadd=list(getattr(args, "tagadd", [])), tagremove=list(getattr(args, "tagremove", [])),
+        tagsreplace=list(getattr(args, "tagsreplace", [])),
+    )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="media", description="Safely manage photo/video metadata and conversions.")
+    commands = parser.add_subparsers(dest="command", required=True)
+    item = commands.add_parser("inspect"); item.add_argument("file"); item.add_argument("--all", action="store_true", dest="show_all"); item.add_argument("--validate", action="store_true")
+    item = commands.add_parser("gps"); item.add_argument("file")
+    item = commands.add_parser("missinggps"); item.add_argument("directory", nargs="?", default=".")
+    item = commands.add_parser("edit"); item.add_argument("file"); add_override_arguments(item)
+    item = commands.add_parser("gpsset"); item.add_argument("file"); item.add_argument("coordinates")
+    item = commands.add_parser("dateset"); item.add_argument("file"); item.add_argument("capturedate")
+    item = commands.add_parser("tagadd"); item.add_argument("file"); item.add_argument("tags", nargs="+")
+    item = commands.add_parser("tagremove"); item.add_argument("file"); item.add_argument("tags", nargs="+")
+    item = commands.add_parser("metadatacopy"); item.add_argument("source"); item.add_argument("target")
+    item = commands.add_parser("remux"); item.add_argument("input"); item.add_argument("output"); item.add_argument("--force", action="store_true"); add_override_arguments(item)
+    item = commands.add_parser("hevc"); item.add_argument("input"); item.add_argument("output"); item.add_argument("--maxlongedge", type=int); item.add_argument("--force", action="store_true"); add_override_arguments(item)
+    item = commands.add_parser("verify"); item.add_argument("source"); item.add_argument("output"); item.add_argument("--mode", choices=("auto", "hevc", "remux", "metadata"), default="auto"); item.add_argument("--maxlongedge", type=int)
+    return parser
+
+
+COMMAND_NAMES = frozenset({
+    "inspect", "gps", "missinggps", "edit", "gpsset", "dateset",
+    "tagadd", "tagremove", "metadatacopy", "remux", "hevc", "verify",
+})
+
+
+def command_main(argv: Sequence[str]) -> int:
+    args = build_parser().parse_args(argv)
+    if args.command == "inspect": inspect_file(args.file, show_all=args.show_all, validate=args.validate)
+    elif args.command == "gps": show_gps(args.file)
+    elif args.command == "missinggps": missing_gps(args.directory)
+    elif args.command == "edit": edit_file(args.file, overrides_from_args(args))
+    elif args.command == "gpsset": edit_file(args.file, Overrides(gps=args.coordinates))
+    elif args.command == "dateset": edit_file(args.file, Overrides(date=args.capturedate))
+    elif args.command == "tagadd": edit_file(args.file, Overrides(tagadd=args.tags))
+    elif args.command == "tagremove": edit_file(args.file, Overrides(tagremove=args.tags))
+    elif args.command == "metadatacopy": metadata_copy(args.source, args.target)
+    elif args.command == "remux": transform(args.input, args.output, mode="remux", overrides=overrides_from_args(args), force=args.force)
+    elif args.command == "hevc": transform(args.input, args.output, mode="hevc", overrides=overrides_from_args(args), force=args.force, max_long_edge=args.maxlongedge)
+    elif args.command == "verify": verify_files(args.source, args.output, mode=args.mode, max_long_edge=args.maxlongedge)
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    arguments = list(sys.argv[1:] if argv is None else argv)
+    if arguments and arguments[0] in COMMAND_NAMES:
+        return command_main(arguments)
+    from . import short
+    return short.main(arguments)
+
+
+def entrypoint() -> int:
+    try:
+        return main()
+    except MediaError as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(entrypoint())
