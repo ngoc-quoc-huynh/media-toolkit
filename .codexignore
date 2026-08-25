@@ -1,0 +1,15 @@
+.DS_Store
+.idea/
+.vscode/
+
+# environment variables
+.env
+.envrc
+
+# Python
+__pycache__/
+*.egg-info/
+.coverage
+.venv/
+build/
+dist/

@@ -1,0 +1,7 @@
+__pycache__/
+.idea/
+*.egg-info/
+.coverage
+.venv/
+build/
+dist/
