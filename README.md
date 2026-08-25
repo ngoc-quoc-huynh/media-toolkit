@@ -1,0 +1,65 @@
+# Media
+
+Safe metadata editing, remuxing, and HEVC conversion for personal photo and video archives. `media` preserves standard
+metadata and Xiaomi/Android MP4 atoms, verifies every result, and publishes changes atomically.
+
+## Prerequisites
+
+- Python 3.10 or newer and [pipx](https://pipx.pypa.io/).
+- FFmpeg and FFprobe.
+- ExifTool.
+- Bento4 `mp4extract` and `mp4edit` for Xiaomi/Android MP4 metadata.
+
+Install the project tool versions defined in [`mise.toml`](mise.toml), then install the command:
+
+```shell
+mise install
+mise exec -- pipx install .
+```
+
+## Commands
+
+| Task                      | Command                                                                      |
+|---------------------------|------------------------------------------------------------------------------|
+| Inspect a file            | `media FILE` or `media inspect FILE [--all] [--validate]`                    |
+| Show GPS                  | `media gps FILE`                                                             |
+| Find files without GPS    | `media --missing-gps` or `media missinggps [DIRECTORY]`                      |
+| Edit metadata             | `media [FILE] [-g LAT,LON] [-d YYYY-MM-DD] [-t TAG]... [-m append\|replace]` |
+| Copy metadata             | `media -c SOURCE TARGET` or `media metadatacopy SOURCE TARGET`               |
+| Remux without re-encoding | `media remux INPUT OUTPUT [--force]`                                         |
+| Convert video to HEVC     | `media hevc INPUT OUTPUT [--maxlongedge PIXELS] [--force]`                   |
+| Verify an output          | `media verify SOURCE OUTPUT [--mode auto\|hevc\|remux\|metadata]`            |
+
+Run `media --help` or `media COMMAND --help` for long-form editing commands and metadata options.
+
+## Examples
+
+```shell
+media "VID 001.mp4"
+media IMG_001.jpg -g "51.036703,12.109936" -d 2026-08-19 -t activities/bouldering
+media -g "51.036703,12.109936" -t context/friends
+media -c source.mp4 target.mp4
+media remux input.mp4 output.mp4
+media hevc input.mp4 output.mp4 --maxlongedge 1920
+```
+
+Metadata changes without `FILE` apply to supported files directly in the current directory. This does not recurse into
+subdirectories. Dates without a known time are stored at noon; MP4/MOV dates use noon UTC.
+
+## Safety and preservation
+
+- Images preserve EXIF, XMP, IPTC, ICC, GPS, dates, camera data, and archive tags.
+- Videos preserve streams, chapters, timing, orientation, color signaling, capture metadata, and Xiaomi atoms.
+- HEVC uses the fixed x265 `slow`, CRF 20, 4:2:0 10-bit `hvc1` preset. Use `media remux` when the input is already HEVC.
+- HEVC refuses HDR/Dolby Vision, alpha, multiple video streams, malformed rotation, and lossy pixel-format reductions.
+- HEVC reports the size change but may be larger than the source because CRF controls quality, not output size.
+- Edits use verified temporary files and atomic replacement. Existing outputs require `--force`; symbolic-link targets
+  and source/output aliases are rejected.
+
+## Development
+
+```shell
+make check
+```
+
+Set `MEDIA_XIAOMI_FIXTURE` to a Xiaomi MP4 to include the opt-in preservation integration test.
