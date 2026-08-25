@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+from fractions import Fraction
 import io
 import os
 from pathlib import Path
@@ -166,13 +167,15 @@ class ValidationTests(unittest.TestCase):
                 "yuv420p10le", "-tag:v:0", "hvc1", "-fps_mode:v:0",
                 "passthrough", "-enc_time_base:v:0", "demux", "-filter:v:0",
                 "scale=w='min(1920,iw)':h='min(1920,ih)':"
-                "force_original_aspect_ratio=decrease:force_divisible_by=2",
+                "force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1",
                 "-movflags", "+faststart+use_metadata_tags", "output.mp4",
             ],
         )
         stream = {"width": 1920, "height": 1080}
         self.assertEqual(MEDIA.expected_hevc_dimensions(stream, None), (1920, 1080))
         self.assertEqual(MEDIA.expected_hevc_dimensions(stream, 1000), (1000, 562))
+        anamorphic = {"width": 96, "height": 64, "sample_aspect_ratio": "2:1"}
+        self.assertEqual(MEDIA.expected_hevc_dimensions(anamorphic, 96), (96, 32))
 
     def test_size_summary_reports_savings_and_growth(self) -> None:
         self.assertEqual(
@@ -260,6 +263,17 @@ class ValidationTests(unittest.TestCase):
             ),
             [],
         )
+        target["streams"][0]["sample_aspect_ratio"] = "2:1"
+        self.assertTrue(any(
+            "sample aspect ratio is not square" in error
+            for error in MEDIA.compare_video_probes(
+                source,
+                target,
+                "hevc",
+                expected_dimensions=(1920, 1080),
+                require_square_pixels=True,
+            )
+        ))
 
 
 class PathSafetyTests(unittest.TestCase):
@@ -581,6 +595,38 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(MEDIA.effective_dimensions(streams[0]), (32, 24))
             self.assertEqual(streams[1]["codec_name"], "aac")
             MEDIA.verify_files(source, output, max_long_edge=32)
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_scaled_hevc_normalizes_anamorphic_video(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=1", "-t", "1",
+                    "-vf", "setsar=2/1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    str(source),
+                ],
+                check=True,
+            )
+            MEDIA.transform(
+                source,
+                output,
+                mode="hevc",
+                overrides=MEDIA.Overrides(),
+                force=False,
+                max_long_edge=96,
+            )
+            source_stream = MEDIA.video_stream(MEDIA.probe(source))
+            output_stream = MEDIA.video_stream(MEDIA.probe(output))
+            self.assertIsNotNone(source_stream)
+            self.assertIsNotNone(output_stream)
+            assert source_stream is not None and output_stream is not None
+            self.assertEqual(MEDIA.sample_aspect_ratio(source_stream), Fraction(2))
+            self.assertEqual(MEDIA.effective_dimensions(output_stream), (96, 32))
+            self.assertEqual(MEDIA.sample_aspect_ratio(output_stream), Fraction(1))
+            MEDIA.verify_files(source, output, max_long_edge=96)
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_image_edit_and_metadata_copy_restore_metadata(self) -> None:
