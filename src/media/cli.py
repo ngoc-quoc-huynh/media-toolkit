@@ -138,6 +138,12 @@ class PreparedEdit:
     identity: tuple[int, int, int, int]
 
 
+@dataclass(frozen=True)
+class FrameTiming:
+    timestamp: float
+    duration: float
+
+
 def run(command: Sequence[str], *, capture: bool = True, check: bool = True) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
@@ -284,6 +290,35 @@ def probe(path: Path) -> dict[str, Any]:
         return json.loads(output)
     except json.JSONDecodeError as error:
         raise MediaError(f"ffprobe returned invalid JSON for {path}: {error}") from error
+
+
+def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
+    output = run([
+        require_tool("ffprobe"), "-v", "error", "-select_streams", "v:0",
+        "-show_frames", "-show_entries",
+        "frame=best_effort_timestamp_time,duration_time", "-of", "json", str(path),
+    ]).stdout
+    try:
+        data = json.loads(output)
+    except json.JSONDecodeError as error:
+        raise MediaError(f"ffprobe returned invalid frame timing JSON for {path}: {error}") from error
+    if not isinstance(data, dict):
+        raise MediaError(f"ffprobe returned malformed frame timing data for {path}")
+    frames = data.get("frames")
+    if not isinstance(frames, list) or not frames:
+        raise MediaError(f"Could not verify video frame timing: {path}")
+    timings: list[FrameTiming] = []
+    for position, frame in enumerate(frames):
+        if not isinstance(frame, dict):
+            raise MediaError(f"Malformed video frame {position}: {path}")
+        timestamp = numeric_time(frame.get("best_effort_timestamp_time"))
+        duration = numeric_time(frame.get("duration_time"))
+        if timestamp is None or duration is None or duration <= 0:
+            raise MediaError(f"Malformed video frame timing at frame {position}: {path}")
+        if timings and timestamp <= timings[-1].timestamp:
+            raise MediaError(f"Non-increasing video timestamp at frame {position}: {path}")
+        timings.append(FrameTiming(timestamp, duration))
+    return tuple(timings)
 
 
 def exif_json(
@@ -785,6 +820,16 @@ def time_base_seconds(value: Any) -> float | None:
     return result if math.isfinite(result) and result > 0 else None
 
 
+def frame_count(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        result = int(str(value))
+    except (TypeError, ValueError):
+        return None
+    return result if result >= 0 else None
+
+
 def stream_timing_tolerance(
     source_stream: dict[str, Any], target_stream: dict[str, Any]
 ) -> float:
@@ -798,12 +843,45 @@ def stream_timing_tolerance(
     return max(candidates)
 
 
+def compare_hevc_frame_timings(
+    source_frames: Sequence[FrameTiming],
+    target_frames: Sequence[FrameTiming],
+    tolerance: float,
+) -> tuple[list[str], float | None]:
+    if len(source_frames) != len(target_frames):
+        return [
+            f"Video frame count differs: {len(source_frames)} -> {len(target_frames)}"
+        ], None
+    if not source_frames:
+        return ["Video frame timing is unavailable"], None
+    for position, (source, target) in enumerate(zip(source_frames, target_frames)):
+        if not math.isclose(
+            source.timestamp, target.timestamp, rel_tol=0.0, abs_tol=tolerance
+        ):
+            return [
+                f"Video frame {position} timestamp differs: "
+                f"{source.timestamp} -> {target.timestamp}"
+            ], None
+    source_final, target_final = source_frames[-1], target_frames[-1]
+    endpoint_delta = (
+        target_final.timestamp + target_final.duration
+        - source_final.timestamp - source_final.duration
+    )
+    if abs(endpoint_delta) > source_final.duration:
+        return [
+            "Final video frame endpoint differs by more than one source frame: "
+            f"{endpoint_delta}"
+        ], None
+    return [], endpoint_delta
+
+
 def compare_video_probes(
     source_probe: dict[str, Any],
     target_probe: dict[str, Any],
     mode: str,
     expected_dimensions: tuple[int, int] | None = None,
     require_square_pixels: bool = False,
+    allowed_hevc_duration_delta: float | None = None,
 ) -> list[str]:
     errors: list[str] = []
     source_streams = list(source_probe.get("streams", []))
@@ -811,6 +889,11 @@ def compare_video_probes(
     if len(source_streams) != len(target_streams):
         errors.append(f"Stream count differs: {len(source_streams)} -> {len(target_streams)}")
         return errors
+    if mode == "hevc" and (
+        len(video_streams(source_probe)) != 1
+        or len(video_streams(target_probe)) != 1
+    ):
+        return ["HEVC verification requires exactly one video stream"]
 
     for position, (source, target) in enumerate(zip(source_streams, target_streams)):
         source_type, target_type = source.get("codec_type"), target.get("codec_type")
@@ -853,11 +936,16 @@ def compare_video_probes(
                 errors.append(
                     f"Displayed orientation differs: {source_dimensions} -> {target_dimensions}"
                 )
-            source_frames, target_frames = source.get("nb_frames"), target.get("nb_frames")
-            if source_frames is not None and target_frames != source_frames:
-                errors.append(
-                    f"Frame count differs: {source_frames} -> {target_frames}"
-                )
+            source_frame_value = source.get("nb_frames")
+            if source_frame_value is not None:
+                source_frames = frame_count(source_frame_value)
+                target_frames = frame_count(target.get("nb_frames"))
+                if source_frames is None or target_frames is None:
+                    errors.append("Video frame count is malformed")
+                elif target_frames != source_frames:
+                    errors.append(
+                        f"Frame count differs: {source_frames} -> {target_frames}"
+                    )
 
         copied_stream = mode == "remux" or source_type != "video"
         if copied_stream and source.get("time_base") != target.get("time_base"):
@@ -875,22 +963,47 @@ def compare_video_probes(
                     source_value, target_value, rel_tol=0.0, abs_tol=tolerance
                 )
             ):
+                if (
+                    field == "duration"
+                    and mode == "hevc"
+                    and source_type == "video"
+                    and target_value is not None
+                    and allowed_hevc_duration_delta is not None
+                    and math.isclose(
+                        target_value - source_value,
+                        allowed_hevc_duration_delta,
+                        rel_tol=0.0,
+                        abs_tol=tolerance,
+                    )
+                ):
+                    continue
                 errors.append(
                     f"Stream {position} {field} differs: {source_value} -> {target_value}"
                 )
 
     source_duration = numeric_time(source_probe.get("format", {}).get("duration"))
     target_duration = numeric_time(target_probe.get("format", {}).get("duration"))
-    if source_duration is not None and (
-        target_duration is None
-        or not math.isclose(
+    if source_duration is not None:
+        duration_matches = target_duration is not None and math.isclose(
             source_duration,
             target_duration,
             rel_tol=0.0,
             abs_tol=TIMING_ROUNDING_TOLERANCE,
         )
-    ):
-        errors.append(f"Duration differs: {source_duration} -> {target_duration}")
+        if (
+            not duration_matches
+            and mode == "hevc"
+            and target_duration is not None
+            and allowed_hevc_duration_delta is not None
+        ):
+            duration_matches = math.isclose(
+                target_duration - source_duration,
+                allowed_hevc_duration_delta,
+                rel_tol=0.0,
+                abs_tol=TIMING_ROUNDING_TOLERANCE,
+            )
+        if not duration_matches:
+            errors.append(f"Duration differs: {source_duration} -> {target_duration}")
 
     source_chapters = source_probe.get("chapters", [])
     target_chapters = target_probe.get("chapters", [])
@@ -987,6 +1100,24 @@ def compare_metadata(
     if kind == "video":
         source_probe, target_probe = probe(source), probe(target)
         if mode in {"hevc", "remux", "verify"}:
+            allowed_hevc_duration_delta: float | None = None
+            source_videos = video_streams(source_probe)
+            target_videos = video_streams(target_probe)
+            if (
+                mode == "hevc"
+                and len(source_videos) == 1
+                and len(target_videos) == 1
+            ):
+                source_video = source_videos[0]
+                target_video = target_videos[0]
+                frame_errors, allowed_hevc_duration_delta = compare_hevc_frame_timings(
+                    video_frame_timings(source),
+                    video_frame_timings(target),
+                    stream_timing_tolerance(source_video, target_video),
+                )
+                errors.extend(frame_errors)
+                if frame_errors:
+                    allowed_hevc_duration_delta = None
             errors.extend(
                 compare_video_probes(
                     source_probe,
@@ -994,6 +1125,7 @@ def compare_metadata(
                     mode,
                     expected_dimensions=expected_dimensions,
                     require_square_pixels=require_square_pixels,
+                    allowed_hevc_duration_delta=allowed_hevc_duration_delta,
                 )
             )
         if mode in {"hevc", "remux"} and mp4_layout(target).faststart is not True:
