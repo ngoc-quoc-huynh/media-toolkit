@@ -13,7 +13,7 @@ Install the project tool versions defined in [`mise.toml`](mise.toml), then inst
 
 ```shell
 mise install
-mise exec -- pipx install .
+pipx install . --force
 ```
 
 ## Commands
