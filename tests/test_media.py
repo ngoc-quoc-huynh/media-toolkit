@@ -236,6 +236,146 @@ class ValidationTests(unittest.TestCase):
             for error in MEDIA.compare_video_probes(source, rounded, "remux")
         ))
 
+    def test_hevc_verification_allows_proven_final_frame_rounding(self) -> None:
+        source = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "h264",
+                "width": 1920, "height": 1080, "r_frame_rate": "30/1",
+                "time_base": "1/90000", "start_time": "0.011700",
+                "duration": "279.884078", "nb_frames": "6984",
+            }],
+            "format": {"duration": "279.895778"},
+            "chapters": [],
+        }
+        target = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "hevc",
+                "width": 1920, "height": 1080, "r_frame_rate": "30/1",
+                "time_base": "1/90000", "start_time": "0.011700",
+                "duration": "279.867611", "nb_frames": "6984",
+            }],
+            "format": {"duration": "279.879311"},
+            "chapters": [],
+        }
+        frame_errors, duration_delta = MEDIA.compare_hevc_frame_timings(
+            (
+                MEDIA.FrameTiming(0.0, 0.033333),
+                MEDIA.FrameTiming(0.033333, 0.050000),
+                MEDIA.FrameTiming(0.083333, 0.033333),
+                MEDIA.FrameTiming(0.116666, 0.033333),
+            ),
+            (
+                MEDIA.FrameTiming(0.0, 0.033333),
+                MEDIA.FrameTiming(0.033333, 0.050000),
+                MEDIA.FrameTiming(0.083333, 0.033333),
+                MEDIA.FrameTiming(0.116666, 0.016866),
+            ),
+            0.002,
+        )
+        self.assertEqual(frame_errors, [])
+        self.assertAlmostEqual(duration_delta or 0, -0.016467)
+        self.assertEqual(
+            MEDIA.compare_video_probes(
+                source,
+                target,
+                "hevc",
+                expected_dimensions=(1920, 1080),
+                allowed_hevc_duration_delta=duration_delta,
+            ),
+            [],
+        )
+
+        target["format"]["duration"] = "279.870000"
+        errors = MEDIA.compare_video_probes(
+            source,
+            target,
+            "hevc",
+            expected_dimensions=(1920, 1080),
+            allowed_hevc_duration_delta=duration_delta,
+        )
+        self.assertFalse(any("Stream 0 duration differs" in error for error in errors))
+        self.assertTrue(any("Duration differs" in error for error in errors))
+
+        target["format"]["duration"] = "279.879311"
+        target["streams"][0]["codec_name"] = "h264"
+        errors = MEDIA.compare_video_probes(
+            source,
+            target,
+            "remux",
+            allowed_hevc_duration_delta=duration_delta,
+        )
+        self.assertTrue(any("Stream 0 duration differs" in error for error in errors))
+        self.assertTrue(any("Duration differs" in error for error in errors))
+
+    def test_hevc_frame_timing_remains_fail_closed(self) -> None:
+        source = (
+            MEDIA.FrameTiming(0.0, 0.033333),
+            MEDIA.FrameTiming(0.033333, 0.050000),
+            MEDIA.FrameTiming(0.083333, 0.033333),
+            MEDIA.FrameTiming(0.116666, 0.033333),
+        )
+        cases = {
+            "frame count": source[:-1],
+            "timestamp": (
+                source[0], MEDIA.FrameTiming(0.043333, 0.050000), *source[2:],
+            ),
+            "endpoint": (
+                *source[:-1], MEDIA.FrameTiming(0.116666, 0.080000),
+            ),
+        }
+        for expected, target in cases.items():
+            with self.subTest(expected=expected):
+                errors, duration_delta = MEDIA.compare_hevc_frame_timings(
+                    source, target, 0.002
+                )
+                self.assertTrue(any(expected in error.lower() for error in errors))
+                self.assertIsNone(duration_delta)
+
+    def test_hevc_probe_verification_rejects_ambiguous_streams(self) -> None:
+        source = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "h264",
+                "width": 1920, "height": 1080, "r_frame_rate": "30/1",
+                "time_base": "1/90000", "start_time": "0.011700",
+                "duration": "279.884078", "nb_frames": "N/A",
+            }],
+            "format": {"duration": "279.895778"},
+            "chapters": [],
+        }
+        target = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "hevc",
+                "width": 1920, "height": 1080, "r_frame_rate": "30/1",
+                "time_base": "1/90000", "start_time": "0.011700",
+                "duration": "279.884078", "nb_frames": "N/A",
+            }],
+            "format": {"duration": "279.895778"},
+            "chapters": [],
+        }
+        errors = MEDIA.compare_video_probes(
+            source, target, "hevc", expected_dimensions=(1920, 1080)
+        )
+        self.assertTrue(any("frame count is malformed" in error.lower() for error in errors))
+
+        source["streams"].append(dict(source["streams"][0]))
+        target["streams"].append(dict(target["streams"][0]))
+        self.assertEqual(
+            MEDIA.compare_video_probes(
+                source, target, "hevc", expected_dimensions=(1920, 1080)
+            ),
+            ["HEVC verification requires exactly one video stream"],
+        )
+
+    def test_video_frame_timings_rejects_malformed_values(self) -> None:
+        malformed = subprocess.CompletedProcess(
+            [], 0, stdout='{"frames":[{"best_effort_timestamp_time":"0",'
+            '"duration_time":"N/A"}]}', stderr=""
+        )
+        with mock.patch.object(MEDIA, "require_tool", return_value="ffprobe"):
+            with mock.patch.object(MEDIA, "run", return_value=malformed):
+                with self.assertRaisesRegex(MEDIA.MediaError, "Malformed video frame timing"):
+                    MEDIA.video_frame_timings(Path("source.mp4"))
+
     def test_hevc_verification_requires_expected_dimensions(self) -> None:
         source = {
             "streams": [{
@@ -597,6 +737,32 @@ class IntegrationTests(unittest.TestCase):
             MEDIA.verify_files(source, output, max_long_edge=32)
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_hevc_conversion_preserves_variable_frame_timing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=30",
+                    "-frames:v", "6", "-vf",
+                    "setpts=N/(30*TB)+if(gte(N\\,3)\\,0.05/TB\\,0)",
+                    "-fps_mode", "vfr", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    str(source),
+                ],
+                check=True,
+            )
+            MEDIA.transform(
+                source, output, mode="hevc", overrides=MEDIA.Overrides(), force=False
+            )
+            source_frames = MEDIA.video_frame_timings(source)
+            output_frames = MEDIA.video_frame_timings(output)
+            self.assertEqual(
+                [frame.timestamp for frame in output_frames],
+                [frame.timestamp for frame in source_frames],
+            )
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_scaled_hevc_normalizes_anamorphic_video(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
@@ -604,7 +770,7 @@ class IntegrationTests(unittest.TestCase):
             subprocess.run(
                 [
                     "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-                    "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=1", "-t", "1",
+                    "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=5", "-t", "1",
                     "-vf", "setsar=2/1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
                     str(source),
                 ],
