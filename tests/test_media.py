@@ -9,6 +9,7 @@ import shutil
 import struct
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -534,6 +535,16 @@ class ShortInterfaceTests(unittest.TestCase):
         pyproject = (project / "pyproject.toml").read_text()
         scripts = pyproject.split("[project.scripts]", 1)[1].split("[", 1)[0].strip()
         self.assertEqual(scripts, 'media = "media.cli:entrypoint"')
+
+    def test_package_uses_runtime_version_for_wheel_metadata(self) -> None:
+        project = Path(__file__).resolve().parents[1]
+        pyproject = tomllib.loads((project / "pyproject.toml").read_text())
+        self.assertNotIn("version", pyproject["project"])
+        self.assertEqual(pyproject["project"]["dynamic"], ["version"])
+        self.assertEqual(
+            pyproject["tool"]["setuptools"]["dynamic"]["version"],
+            {"attr": "media.__version__"},
+        )
 
     def test_tag_aliases_are_repeatable(self) -> None:
         media_args = MEDIA.build_parser().parse_args(
