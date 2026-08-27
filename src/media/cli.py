@@ -144,6 +144,12 @@ class FrameTiming:
     duration: float
 
 
+@dataclass(frozen=True)
+class FrameTimingProof:
+    endpoint_delta: float
+    source_final_duration: float
+
+
 def run(command: Sequence[str], *, capture: bool = True, check: bool = True) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
@@ -847,7 +853,7 @@ def compare_hevc_frame_timings(
     source_frames: Sequence[FrameTiming],
     target_frames: Sequence[FrameTiming],
     tolerance: float,
-) -> tuple[list[str], float | None]:
+) -> tuple[list[str], FrameTimingProof | None]:
     if len(source_frames) != len(target_frames):
         return [
             f"Video frame count differs: {len(source_frames)} -> {len(target_frames)}"
@@ -872,7 +878,47 @@ def compare_hevc_frame_timings(
             "Final video frame endpoint differs by more than one source frame: "
             f"{endpoint_delta}"
         ], None
-    return [], endpoint_delta
+    return [], FrameTimingProof(endpoint_delta, source_final.duration)
+
+
+def proven_hevc_duration_delta(
+    source_probe: dict[str, Any],
+    target_probe: dict[str, Any],
+    proof: FrameTimingProof,
+) -> float:
+    source_video = video_streams(source_probe)[0]
+    target_video = video_streams(target_probe)[0]
+    tolerance = stream_timing_tolerance(source_video, target_video)
+    if not math.isclose(
+        proof.endpoint_delta, 0.0, rel_tol=0.0, abs_tol=tolerance
+    ):
+        return proof.endpoint_delta
+
+    source_stream_duration = numeric_time(source_video.get("duration"))
+    target_stream_duration = numeric_time(target_video.get("duration"))
+    source_format_duration = numeric_time(source_probe.get("format", {}).get("duration"))
+    target_format_duration = numeric_time(target_probe.get("format", {}).get("duration"))
+    if None in (
+        source_stream_duration,
+        target_stream_duration,
+        source_format_duration,
+        target_format_duration,
+    ):
+        return proof.endpoint_delta
+
+    stream_delta = target_stream_duration - source_stream_duration
+    format_delta = target_format_duration - source_format_duration
+    if (
+        abs(stream_delta) <= proof.source_final_duration
+        and math.isclose(
+            stream_delta,
+            format_delta,
+            rel_tol=0.0,
+            abs_tol=TIMING_ROUNDING_TOLERANCE,
+        )
+    ):
+        return stream_delta
+    return proof.endpoint_delta
 
 
 def compare_video_probes(
@@ -1110,14 +1156,16 @@ def compare_metadata(
             ):
                 source_video = source_videos[0]
                 target_video = target_videos[0]
-                frame_errors, allowed_hevc_duration_delta = compare_hevc_frame_timings(
+                frame_errors, frame_timing_proof = compare_hevc_frame_timings(
                     video_frame_timings(source),
                     video_frame_timings(target),
                     stream_timing_tolerance(source_video, target_video),
                 )
                 errors.extend(frame_errors)
-                if frame_errors:
-                    allowed_hevc_duration_delta = None
+                if frame_timing_proof is not None:
+                    allowed_hevc_duration_delta = proven_hevc_duration_delta(
+                        source_probe, target_probe, frame_timing_proof
+                    )
             errors.extend(
                 compare_video_probes(
                     source_probe,

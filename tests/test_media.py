@@ -259,7 +259,7 @@ class ValidationTests(unittest.TestCase):
             "format": {"duration": "279.879311"},
             "chapters": [],
         }
-        frame_errors, duration_delta = MEDIA.compare_hevc_frame_timings(
+        frame_errors, timing_proof = MEDIA.compare_hevc_frame_timings(
             (
                 MEDIA.FrameTiming(0.0, 0.033333),
                 MEDIA.FrameTiming(0.033333, 0.050000),
@@ -270,12 +270,18 @@ class ValidationTests(unittest.TestCase):
                 MEDIA.FrameTiming(0.0, 0.033333),
                 MEDIA.FrameTiming(0.033333, 0.050000),
                 MEDIA.FrameTiming(0.083333, 0.033333),
-                MEDIA.FrameTiming(0.116666, 0.016866),
+                MEDIA.FrameTiming(0.116666, 0.033333),
             ),
             0.002,
         )
         self.assertEqual(frame_errors, [])
-        self.assertAlmostEqual(duration_delta or 0, -0.016467)
+        self.assertIsNotNone(timing_proof)
+        assert timing_proof is not None
+        self.assertAlmostEqual(timing_proof.endpoint_delta, 0.0)
+        duration_delta = MEDIA.proven_hevc_duration_delta(
+            source, target, timing_proof
+        )
+        self.assertAlmostEqual(duration_delta, -0.016467)
         self.assertEqual(
             MEDIA.compare_video_probes(
                 source,
@@ -299,6 +305,13 @@ class ValidationTests(unittest.TestCase):
         self.assertTrue(any("Duration differs" in error for error in errors))
 
         target["format"]["duration"] = "279.879311"
+        target["streams"][0]["duration"] = "279.800000"
+        self.assertAlmostEqual(
+            MEDIA.proven_hevc_duration_delta(source, target, timing_proof),
+            timing_proof.endpoint_delta,
+        )
+
+        target["streams"][0]["duration"] = "279.867611"
         target["streams"][0]["codec_name"] = "h264"
         errors = MEDIA.compare_video_probes(
             source,
@@ -327,11 +340,11 @@ class ValidationTests(unittest.TestCase):
         }
         for expected, target in cases.items():
             with self.subTest(expected=expected):
-                errors, duration_delta = MEDIA.compare_hevc_frame_timings(
+                errors, timing_proof = MEDIA.compare_hevc_frame_timings(
                     source, target, 0.002
                 )
                 self.assertTrue(any(expected in error.lower() for error in errors))
-                self.assertIsNone(duration_delta)
+                self.assertIsNone(timing_proof)
 
     def test_hevc_probe_verification_rejects_ambiguous_streams(self) -> None:
         source = {
