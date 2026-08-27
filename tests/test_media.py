@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import media
 import media.cli as MEDIA
 import media.short as SHORT
 
@@ -522,6 +523,12 @@ class PathSafetyTests(unittest.TestCase):
 
 
 class ShortInterfaceTests(unittest.TestCase):
+    def test_version_uses_package_version(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as stdout:
+            with self.assertRaisesRegex(SystemExit, "0"):
+                MEDIA.main(["--version"])
+        self.assertEqual(stdout.getvalue(), f"media {media.__version__}\n")
+
     def test_package_declares_only_media_entrypoint(self) -> None:
         project = Path(__file__).resolve().parents[1]
         pyproject = (project / "pyproject.toml").read_text()

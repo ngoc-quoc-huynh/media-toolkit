@@ -20,6 +20,7 @@ mise exec -- pipx install .
 
 | Task                      | Command                                                                      |
 |---------------------------|------------------------------------------------------------------------------|
+| Show version              | `media --version`                                                            |
 | Inspect a file            | `media FILE` or `media inspect FILE [--all] [--validate]`                    |
 | Show GPS                  | `media gps FILE`                                                             |
 | Find files without GPS    | `media --missing-gps` or `media missinggps [DIRECTORY]`                      |

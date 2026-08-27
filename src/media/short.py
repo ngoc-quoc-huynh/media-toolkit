@@ -6,7 +6,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import cli
+from . import __version__, cli
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -24,6 +24,7 @@ def build_parser() -> argparse.ArgumentParser:
   media hevc INPUT OUTPUT [options]
   media verify SOURCE OUTPUT""",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("file", nargs="?")
     parser.add_argument("-g", "--gps")
     parser.add_argument("-d", "--date")
