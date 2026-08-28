@@ -26,6 +26,11 @@ def box(kind: bytes, payload: bytes = b"", *, extended: bool = False) -> bytes:
     return struct.pack(">I4s", size, kind) + payload
 
 
+def pad_mp4(path: Path, total_size: int = 64 * 1024) -> None:
+    with path.open("ab") as handle:
+        handle.write(box(b"free", b"\0" * (total_size - 8)))
+
+
 class ValidationTests(unittest.TestCase):
     def test_elapsed_time_format(self) -> None:
         self.assertEqual(MEDIA.format_elapsed(0), "00:00:00")
@@ -185,6 +190,45 @@ class ValidationTests(unittest.TestCase):
             "Size: 1.00 MiB -> 768.00 KiB (25.0% smaller)",
         )
         self.assertIn("25.0% larger", MEDIA.size_summary(1024, 1280))
+
+    def test_hevc_refuses_larger_output_before_publication(self) -> None:
+        probe_data = {
+            "format": {"duration": "1.0"},
+            "streams": [{
+                "codec_type": "video", "codec_name": "h264",
+                "pix_fmt": "yuv420p", "width": 64, "height": 48,
+            }],
+        }
+
+        def encode_larger(arguments: list[str], **_: object) -> None:
+            Path(arguments[-1]).write_bytes(b"x" * 20)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            source = directory / "source.mp4"
+            output = directory / "output.mp4"
+            source.write_bytes(b"s" * 10)
+            output.write_bytes(b"existing")
+            with (
+                mock.patch.object(MEDIA, "mp4_layout", return_value=None),
+                mock.patch.object(MEDIA, "probe", return_value=probe_data),
+                mock.patch.object(MEDIA, "ffmpeg_run", side_effect=encode_larger),
+                mock.patch.object(MEDIA, "copy_metadata_with_exiftool"),
+                mock.patch.object(MEDIA, "apply_overrides"),
+                mock.patch.object(MEDIA, "verify_files"),
+            ):
+                with self.assertRaisesRegex(
+                    MEDIA.MediaError, "HEVC output is not smaller; refusing to publish"
+                ):
+                    MEDIA.transform(
+                        source,
+                        output,
+                        mode="hevc",
+                        overrides=MEDIA.Overrides(),
+                        force=True,
+                    )
+            self.assertEqual(output.read_bytes(), b"existing")
+            self.assertEqual(list(directory.glob(".output.media-*")), [])
 
     def test_stream_verification_detects_loss_and_timing_changes(self) -> None:
         source = {
@@ -752,6 +796,7 @@ class IntegrationTests(unittest.TestCase):
                 ],
                 check=True,
             )
+            pad_mp4(source)
             MEDIA.transform(
                 source,
                 output,
@@ -783,6 +828,7 @@ class IntegrationTests(unittest.TestCase):
                 ],
                 check=True,
             )
+            pad_mp4(source)
             MEDIA.transform(
                 source, output, mode="hevc", overrides=MEDIA.Overrides(), force=False
             )
@@ -807,6 +853,7 @@ class IntegrationTests(unittest.TestCase):
                 ],
                 check=True,
             )
+            pad_mp4(source)
             MEDIA.transform(
                 source,
                 output,
