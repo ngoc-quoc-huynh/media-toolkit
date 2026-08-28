@@ -1555,12 +1555,15 @@ def transform(
             max_long_edge=max_long_edge,
         )
         source_size, output_size = source.stat().st_size, temporary.stat().st_size
+        if mode == "hevc" and output_size >= source_size:
+            raise MediaError(
+                "HEVC output is not smaller; refusing to publish. "
+                + size_summary(source_size, output_size)
+            )
         publish(temporary, output, force)
         print(f"Output: {output}")
         if mode == "hevc":
             print(size_summary(source_size, output_size))
-            if output_size >= source_size:
-                print("Warning: HEVC output is not smaller than the source.", file=sys.stderr)
     finally:
         if temporary.exists():
             temporary.unlink()

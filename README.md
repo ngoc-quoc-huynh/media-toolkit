@@ -52,7 +52,8 @@ subdirectories. Dates without a known time are stored at noon; MP4/MOV dates use
 - Videos preserve streams, chapters, timing, orientation, color signaling, capture metadata, and Xiaomi atoms.
 - HEVC uses the fixed x265 `slow`, CRF 20, 4:2:0 10-bit `hvc1` preset. Use `media remux` when the input is already HEVC.
 - HEVC refuses HDR/Dolby Vision, alpha, multiple video streams, malformed rotation, and lossy pixel-format reductions.
-- HEVC reports the size change but may be larger than the source because CRF controls quality, not output size.
+- HEVC publishes only a verified output that is smaller than the source. CRF does not guarantee a reduction, so an
+  equal-size or larger temporary output is deleted and reported as a failure.
 - Edits use verified temporary files and atomic replacement. Existing outputs require `--force`; symbolic-link targets
   and source/output aliases are rejected.
 
