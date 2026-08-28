@@ -150,6 +150,13 @@ class FrameTimingProof:
     source_final_duration: float
 
 
+@dataclass(frozen=True)
+class PacketDigest:
+    count: int
+    sha256: str
+    trailing_discard_duration: int
+
+
 def run(command: Sequence[str], *, capture: bool = True, check: bool = True) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
@@ -290,7 +297,7 @@ def detects_xiaomi(path: Path, layout: Mp4Layout | None = None) -> bool:
 def probe(path: Path) -> dict[str, Any]:
     output = run([
         require_tool("ffprobe"), "-v", "error", "-show_format", "-show_streams",
-        "-show_chapters", "-of", "json", str(path),
+        "-show_chapters", "-show_data_hash", "sha256", "-of", "json", str(path),
     ]).stdout
     try:
         return json.loads(output)
@@ -325,6 +332,109 @@ def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
             raise MediaError(f"Non-increasing video timestamp at frame {position}: {path}")
         timings.append(FrameTiming(timestamp, duration))
     return tuple(timings)
+
+
+def stream_indexes(data: dict[str, Any]) -> tuple[int, ...]:
+    indexes: list[int] = []
+    for position, stream in enumerate(data.get("streams", [])):
+        value = stream.get("index")
+        if isinstance(value, bool):
+            raise MediaError(f"Malformed stream index at position {position}")
+        try:
+            index = int(value)
+        except (TypeError, ValueError) as error:
+            raise MediaError(f"Malformed stream index at position {position}") from error
+        if index < 0 or index in indexes:
+            raise MediaError(f"Malformed stream index at position {position}")
+        indexes.append(index)
+    return tuple(indexes)
+
+
+def remux_packet_digests(
+    path: Path, indexes: Sequence[int]
+) -> tuple[PacketDigest, ...]:
+    command = [
+        require_tool("ffprobe"), "-v", "error", "-show_packets",
+        "-show_entries",
+        "packet=stream_index,pts,dts,duration,flags,data_hash:packet_side_data",
+        "-show_data_hash", "sha256", "-of", "compact=p=0:nk=0", str(path),
+    ]
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as diagnostics:
+        try:
+            process = subprocess.Popen(
+                command,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                stdout=subprocess.PIPE,
+                stderr=diagnostics,
+            )
+        except OSError as error:
+            raise MediaError(f"Could not run {command[0]}: {error}") from error
+
+        assert process.stdout is not None
+        positions = {index: position for position, index in enumerate(indexes)}
+        counts = [0] * len(indexes)
+        digests = [hashlib.sha256() for _ in indexes]
+        trailing_discards = [0] * len(indexes)
+        malformed = False
+        try:
+            for raw_line in process.stdout:
+                line = raw_line.rstrip("\r\n")
+                match = re.match(r"stream_index=(\d+)\|(.*)", line)
+                fields = match.group(2) if match is not None else ""
+                duration_match = re.search(r"(?:^|\|)duration=(\d+)(?:\||$)", fields)
+                flags_match = re.search(r"(?:^|\|)flags=([^|]*)(?:\||$)", fields)
+                if (
+                    match is None
+                    or int(match.group(1)) not in positions
+                    or re.search(r"(?:^|\|)pts=-?\d+(?:\||$)", fields)
+                    is None
+                    or re.search(r"(?:^|\|)dts=-?\d+(?:\||$)", fields)
+                    is None
+                    or duration_match is None
+                    or flags_match is None
+                    or re.search(
+                        r"(?:^|\|)data_hash=SHA256:[0-9a-f]{64}(?:\||$)",
+                        fields,
+                    )
+                    is None
+                ):
+                    malformed = True
+                    continue
+                position = positions[int(match.group(1))]
+                duration = int(duration_match.group(1))
+                counts[position] += 1
+                digests[position].update(fields.encode())
+                digests[position].update(b"\n")
+                trailing_discards[position] = (
+                    trailing_discards[position] + duration
+                    if "D" in flags_match.group(1)
+                    else 0
+                )
+        except BaseException:
+            process.stdout.close()
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            raise
+        process.stdout.close()
+        returncode = process.wait()
+        diagnostics.seek(0)
+        detail = diagnostics.read().strip()
+    if returncode:
+        raise MediaError(
+            f"Command failed ({returncode}): {shlex.join(command)}"
+            + (f"\n{detail}" if detail else "")
+        )
+    if malformed:
+        raise MediaError(f"ffprobe returned malformed packet data for {path}")
+    return tuple(
+        PacketDigest(count, digest.hexdigest(), trailing_discard)
+        for count, digest, trailing_discard in zip(
+            counts, digests, trailing_discards
+        )
+    )
 
 
 def exif_json(
@@ -881,6 +991,54 @@ def compare_hevc_frame_timings(
     return [], FrameTimingProof(endpoint_delta, source_final.duration)
 
 
+def compare_remux_packet_digests(
+    source: Sequence[PacketDigest], target: Sequence[PacketDigest]
+) -> list[str]:
+    if len(source) != len(target):
+        return [f"Packet stream count differs: {len(source)} -> {len(target)}"]
+    errors: list[str] = []
+    for position, (source_digest, target_digest) in enumerate(zip(source, target)):
+        if source_digest.count == 0 or target_digest.count == 0:
+            errors.append(f"Stream {position} packet proof is unavailable")
+        elif source_digest != target_digest:
+            errors.append(f"Stream {position} packets differ")
+    return errors
+
+
+def copied_stream_configuration_matches(
+    source: dict[str, Any], target: dict[str, Any]
+) -> bool:
+    fields = ("extradata_size", "extradata_hash", "disposition", "side_data_list")
+    if any(source.get(field) != target.get(field) for field in fields):
+        return False
+    extradata_size = frame_count(source.get("extradata_size"))
+    return extradata_size in {None, 0} or bool(source.get("extradata_hash"))
+
+
+def proven_remux_duration_delta(
+    source: dict[str, Any],
+    target: dict[str, Any],
+    packet_digest: PacketDigest,
+) -> float | None:
+    if not copied_stream_configuration_matches(source, target):
+        return None
+    time_base = time_base_seconds(source.get("time_base"))
+    if time_base is None or source.get("time_base") != target.get("time_base"):
+        return None
+    source_duration = numeric_time(source.get("duration"))
+    target_duration = numeric_time(target.get("duration"))
+    if source_duration is None or target_duration is None:
+        return None
+    expected_delta = -packet_digest.trailing_discard_duration * time_base
+    tolerance = stream_timing_tolerance(source, target)
+    actual_delta = target_duration - source_duration
+    if expected_delta >= 0 or not math.isclose(
+        actual_delta, expected_delta, rel_tol=0.0, abs_tol=tolerance
+    ):
+        return None
+    return expected_delta
+
+
 def proven_hevc_duration_delta(
     source_probe: dict[str, Any],
     target_probe: dict[str, Any],
@@ -928,6 +1086,7 @@ def compare_video_probes(
     expected_dimensions: tuple[int, int] | None = None,
     require_square_pixels: bool = False,
     allowed_hevc_duration_delta: float | None = None,
+    remux_packet_proof: Sequence[PacketDigest] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     source_streams = list(source_probe.get("streams", []))
@@ -999,6 +1158,12 @@ def compare_video_probes(
                 f"Stream {position} time base differs: "
                 f"{source.get('time_base')} -> {target.get('time_base')}"
             )
+        if copied_stream:
+            for field in (
+                "extradata_size", "extradata_hash", "disposition", "side_data_list"
+            ):
+                if source.get(field) != target.get(field):
+                    errors.append(f"Stream {position} {field} differs")
         for field in ("start_time", "duration"):
             source_value = numeric_time(source.get(field))
             target_value = numeric_time(target.get(field))
@@ -1021,6 +1186,17 @@ def compare_video_probes(
                         rel_tol=0.0,
                         abs_tol=tolerance,
                     )
+                ):
+                    continue
+                if (
+                    field == "duration"
+                    and mode == "remux"
+                    and remux_packet_proof is not None
+                    and position < len(remux_packet_proof)
+                    and proven_remux_duration_delta(
+                        source, target, remux_packet_proof[position]
+                    )
+                    is not None
                 ):
                     continue
                 errors.append(
@@ -1147,6 +1323,7 @@ def compare_metadata(
         source_probe, target_probe = probe(source), probe(target)
         if mode in {"hevc", "remux", "verify"}:
             allowed_hevc_duration_delta: float | None = None
+            remux_packet_proof: Sequence[PacketDigest] | None = None
             source_videos = video_streams(source_probe)
             target_videos = video_streams(target_probe)
             if (
@@ -1166,6 +1343,20 @@ def compare_metadata(
                     allowed_hevc_duration_delta = proven_hevc_duration_delta(
                         source_probe, target_probe, frame_timing_proof
                     )
+            if mode == "remux":
+                source_packet_digests = remux_packet_digests(
+                    source, stream_indexes(source_probe)
+                )
+                target_packet_digests = remux_packet_digests(
+                    target, stream_indexes(target_probe)
+                )
+                packet_errors = compare_remux_packet_digests(
+                    source_packet_digests,
+                    target_packet_digests,
+                )
+                errors.extend(packet_errors)
+                if not packet_errors:
+                    remux_packet_proof = source_packet_digests
             errors.extend(
                 compare_video_probes(
                     source_probe,
@@ -1174,6 +1365,7 @@ def compare_metadata(
                     expected_dimensions=expected_dimensions,
                     require_square_pixels=require_square_pixels,
                     allowed_hevc_duration_delta=allowed_hevc_duration_delta,
+                    remux_packet_proof=remux_packet_proof,
                 )
             )
         if mode in {"hevc", "remux"} and mp4_layout(target).faststart is not True:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 from fractions import Fraction
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -280,6 +281,83 @@ class ValidationTests(unittest.TestCase):
         self.assertTrue(any(
             "duration differs" in error
             for error in MEDIA.compare_video_probes(source, rounded, "remux")
+        ))
+
+    def test_remux_verification_allows_duration_change_with_packet_proof(self) -> None:
+        source = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "hevc",
+                "width": 1920, "height": 1080, "time_base": "1/90000",
+                "start_time": "0.0", "duration": "378.659",
+                "nb_frames": "11299",
+                "extradata_size": 156, "extradata_hash": "SHA256:abc",
+                "disposition": {}, "side_data_list": [],
+            }],
+            "format": {"duration": "378.874083"},
+            "chapters": [],
+        }
+        target = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "hevc",
+                "width": 1920, "height": 1080, "time_base": "1/90000",
+                "start_time": "0.0", "duration": "378.525067",
+                "nb_frames": "11299",
+                "extradata_size": 156, "extradata_hash": "SHA256:abc",
+                "disposition": {}, "side_data_list": [],
+            }],
+            "format": {"duration": "378.874083"},
+            "chapters": [],
+        }
+        self.assertTrue(any(
+            "duration differs" in error
+            for error in MEDIA.compare_video_probes(source, target, "remux")
+        ))
+        self.assertEqual(
+            MEDIA.compare_video_probes(
+                source,
+                target,
+                "remux",
+                remux_packet_proof=(MEDIA.PacketDigest(11299, "a" * 64, 12054),),
+            ),
+            [],
+        )
+        target["format"]["duration"] = "0"
+        self.assertTrue(any(
+            error.startswith("Duration differs")
+            for error in MEDIA.compare_video_probes(
+                source,
+                target,
+                "remux",
+                remux_packet_proof=(MEDIA.PacketDigest(11299, "a" * 64, 12054),),
+            )
+        ))
+        target["format"]["duration"] = "378.874083"
+        target["streams"][0]["extradata_hash"] = "SHA256:changed"
+        errors = MEDIA.compare_video_probes(
+            source,
+            target,
+            "remux",
+            remux_packet_proof=(MEDIA.PacketDigest(11299, "a" * 64, 12054),),
+        )
+        self.assertTrue(any("extradata_hash differs" in error for error in errors))
+        self.assertTrue(any("duration differs" in error for error in errors))
+
+    def test_remux_packet_proof_remains_fail_closed(self) -> None:
+        digest = MEDIA.PacketDigest(100, "a" * 64, 0)
+        self.assertEqual(
+            MEDIA.compare_remux_packet_digests((digest,), (digest,)),
+            [],
+        )
+        self.assertTrue(any(
+            "packets differ" in error
+            for error in MEDIA.compare_remux_packet_digests(
+                (digest,), (MEDIA.PacketDigest(99, "a" * 64, 0),)
+            )
+        ))
+        empty = MEDIA.PacketDigest(0, hashlib.sha256().hexdigest(), 0)
+        self.assertTrue(any(
+            "unavailable" in error
+            for error in MEDIA.compare_remux_packet_digests((empty,), (empty,))
         ))
 
     def test_hevc_verification_allows_proven_final_frame_rounding(self) -> None:
