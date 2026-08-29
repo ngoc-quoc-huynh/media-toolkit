@@ -947,7 +947,10 @@ def frame_count(value: Any) -> int | None:
 
 
 def stream_timing_tolerance(
-    source_stream: dict[str, Any], target_stream: dict[str, Any]
+    source_stream: dict[str, Any],
+    target_stream: dict[str, Any],
+    *,
+    maximum: float | None = None,
 ) -> float:
     time_bases = (
         time_base_seconds(source_stream.get("time_base")),
@@ -956,13 +959,15 @@ def stream_timing_tolerance(
     candidates = (TIMING_ROUNDING_TOLERANCE,) + tuple(
         value for value in time_bases if value is not None
     )
-    return max(candidates)
+    tolerance = max(candidates)
+    return tolerance if maximum is None else min(tolerance, maximum)
 
 
 def compare_hevc_frame_timings(
     source_frames: Sequence[FrameTiming],
     target_frames: Sequence[FrameTiming],
     tolerance: float,
+    fallback_endpoint_delta: float | None = None,
 ) -> tuple[list[str], FrameTimingProof | None]:
     if len(source_frames) != len(target_frames):
         return [
@@ -984,10 +989,18 @@ def compare_hevc_frame_timings(
         - source_final.timestamp - source_final.duration
     )
     if abs(endpoint_delta) > source_final.duration:
-        return [
-            "Final video frame endpoint differs by more than one source frame: "
-            f"{endpoint_delta}"
-        ], None
+        # FFprobe can associate an HEVC packet duration with the wrong
+        # presentation frame after B-frame reordering. Only an independently
+        # matching stream/container endpoint may replace that value.
+        if (
+            fallback_endpoint_delta is None
+            or abs(fallback_endpoint_delta) > source_final.duration
+        ):
+            return [
+                "Final video frame endpoint differs by more than one source frame: "
+                f"{endpoint_delta}"
+            ], None
+        endpoint_delta = fallback_endpoint_delta
     return [], FrameTimingProof(endpoint_delta, source_final.duration)
 
 
@@ -1039,6 +1052,48 @@ def proven_remux_duration_delta(
     return expected_delta
 
 
+def matching_hevc_duration_delta(
+    source_probe: dict[str, Any],
+    target_probe: dict[str, Any],
+    maximum_delta: float,
+) -> float | None:
+    if not math.isfinite(maximum_delta) or maximum_delta <= 0:
+        return None
+    source_videos = video_streams(source_probe)
+    target_videos = video_streams(target_probe)
+    if len(source_videos) != 1 or len(target_videos) != 1:
+        return None
+    source_video = source_videos[0]
+    target_video = target_videos[0]
+
+    source_stream_duration = numeric_time(source_video.get("duration"))
+    target_stream_duration = numeric_time(target_video.get("duration"))
+    source_format_duration = numeric_time(source_probe.get("format", {}).get("duration"))
+    target_format_duration = numeric_time(target_probe.get("format", {}).get("duration"))
+    if None in (
+        source_stream_duration,
+        target_stream_duration,
+        source_format_duration,
+        target_format_duration,
+    ):
+        return None
+
+    stream_delta = target_stream_duration - source_stream_duration
+    format_delta = target_format_duration - source_format_duration
+    if (
+        abs(stream_delta) <= maximum_delta
+        and abs(format_delta) <= maximum_delta
+        and math.isclose(
+            stream_delta,
+            format_delta,
+            rel_tol=0.0,
+            abs_tol=TIMING_ROUNDING_TOLERANCE,
+        )
+    ):
+        return stream_delta
+    return None
+
+
 def proven_hevc_duration_delta(
     source_probe: dict[str, Any],
     target_probe: dict[str, Any],
@@ -1052,31 +1107,10 @@ def proven_hevc_duration_delta(
     ):
         return proof.endpoint_delta
 
-    source_stream_duration = numeric_time(source_video.get("duration"))
-    target_stream_duration = numeric_time(target_video.get("duration"))
-    source_format_duration = numeric_time(source_probe.get("format", {}).get("duration"))
-    target_format_duration = numeric_time(target_probe.get("format", {}).get("duration"))
-    if None in (
-        source_stream_duration,
-        target_stream_duration,
-        source_format_duration,
-        target_format_duration,
-    ):
-        return proof.endpoint_delta
-
-    stream_delta = target_stream_duration - source_stream_duration
-    format_delta = target_format_duration - source_format_duration
-    if (
-        abs(stream_delta) <= proof.source_final_duration
-        and math.isclose(
-            stream_delta,
-            format_delta,
-            rel_tol=0.0,
-            abs_tol=TIMING_ROUNDING_TOLERANCE,
-        )
-    ):
-        return stream_delta
-    return proof.endpoint_delta
+    matching_delta = matching_hevc_duration_delta(
+        source_probe, target_probe, proof.source_final_duration
+    )
+    return proof.endpoint_delta if matching_delta is None else matching_delta
 
 
 def compare_video_probes(
@@ -1167,7 +1201,15 @@ def compare_video_probes(
         for field in ("start_time", "duration"):
             source_value = numeric_time(source.get(field))
             target_value = numeric_time(target.get(field))
-            tolerance = stream_timing_tolerance(source, target)
+            tolerance = stream_timing_tolerance(
+                source,
+                target,
+                maximum=(
+                    TIMING_ROUNDING_TOLERANCE
+                    if mode == "hevc" and source_type == "video"
+                    else None
+                ),
+            )
             if source_value is not None and (
                 target_value is None
                 or not math.isclose(
@@ -1333,10 +1375,26 @@ def compare_metadata(
             ):
                 source_video = source_videos[0]
                 target_video = target_videos[0]
+                source_frame_timings = video_frame_timings(source)
+                target_frame_timings = video_frame_timings(target)
+                fallback_endpoint_delta = (
+                    matching_hevc_duration_delta(
+                        source_probe,
+                        target_probe,
+                        source_frame_timings[-1].duration,
+                    )
+                    if source_frame_timings
+                    else None
+                )
                 frame_errors, frame_timing_proof = compare_hevc_frame_timings(
-                    video_frame_timings(source),
-                    video_frame_timings(target),
-                    stream_timing_tolerance(source_video, target_video),
+                    source_frame_timings,
+                    target_frame_timings,
+                    stream_timing_tolerance(
+                        source_video,
+                        target_video,
+                        maximum=TIMING_ROUNDING_TOLERANCE,
+                    ),
+                    fallback_endpoint_delta,
                 )
                 errors.extend(frame_errors)
                 if frame_timing_proof is not None:
