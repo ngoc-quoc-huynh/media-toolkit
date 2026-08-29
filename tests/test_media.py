@@ -167,7 +167,18 @@ class ValidationTests(unittest.TestCase):
                 "+faststart+use_metadata_tags", "output.mp4",
             ],
         )
-        arguments = MEDIA.hevc_arguments(Path("input.mp4"), Path("output.mp4"), 1920)
+        arguments = MEDIA.hevc_arguments(
+            Path("input.mp4"),
+            Path("output.mp4"),
+            1920,
+            source_stream={
+                "color_range": "tv",
+                "color_space": "bt709",
+                "color_transfer": "bt709",
+                "color_primaries": "bt709",
+                "chroma_location": "left",
+            },
+        )
         self.assertEqual(
             arguments,
             [
@@ -178,9 +189,18 @@ class ValidationTests(unittest.TestCase):
                 "passthrough", "-enc_time_base:v:0", "demux", "-filter:v:0",
                 "scale=w='min(1920,iw)':h='min(1920,ih)':"
                 "force_original_aspect_ratio=decrease:force_divisible_by=2:"
-                "flags=lanczos+accurate_rnd:reset_sar=1",
+                "flags=lanczos+accurate_rnd:reset_sar=1,"
+                "setparams=range=tv:colorspace=bt709:color_trc=bt709:"
+                "color_primaries=bt709:chroma_location=left",
                 "-movflags", "+faststart+use_metadata_tags", "output.mp4",
             ],
+        )
+        with self.assertRaisesRegex(MEDIA.MediaError, "cannot preserve color_space"):
+            MEDIA.hevc_color_filter({"color_space": "unsafe=value"})
+        self.assertEqual(
+            MEDIA.hevc_color_filter({}),
+            "setparams=range=unknown:colorspace=unknown:color_trc=unknown:"
+            "color_primaries=unknown:chroma_location=unknown",
         )
         stream = {"width": 1920, "height": 1080}
         self.assertEqual(MEDIA.expected_hevc_dimensions(stream, None), (1920, 1080))
@@ -428,6 +448,69 @@ class ValidationTests(unittest.TestCase):
                 self.assertEqual(packet_digests.call_args_list[0].args[1], (1,))
                 self.assertEqual(packet_digests.call_args_list[1].args[1], (1,))
 
+    def test_hevc_metadata_verification_uses_b_frame_packet_timing(self) -> None:
+        colors = {
+            "color_range": "tv", "color_space": "bt709",
+            "color_transfer": "bt709", "color_primaries": "bt709",
+            "chroma_location": "left",
+        }
+        source_probe = {
+            "streams": [{
+                "index": 0, "codec_type": "video", "codec_name": "h264",
+                "width": 1080, "height": 1440, "time_base": "1/90000",
+                "start_time": "0.017800", "duration": "11.264656",
+                "nb_frames": "344", "has_b_frames": 0, **colors,
+            }],
+            "format": {"start_time": "0", "duration": "11.282456"},
+            "chapters": [],
+        }
+        target_probe = {
+            "streams": [{
+                **source_probe["streams"][0],
+                "codec_name": "hevc", "duration": "11.206789",
+                "has_b_frames": 2,
+            }],
+            "format": {"start_time": "0", "duration": "11.263333"},
+            "chapters": [],
+        }
+        source_frames = (MEDIA.FrameTiming(11.245156, 0.037300),)
+        target_frames = (MEDIA.FrameTiming(11.245156, 0.034244),)
+        packet_timings = (
+            MEDIA.VideoPacketTiming(11.264656, 11.282456),
+            MEDIA.VideoPacketTiming(11.206789, 11.279400),
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            target = Path(temporary) / "target.mp4"
+            with (
+                mock.patch.object(MEDIA, "exif_json", return_value={}),
+                mock.patch.object(
+                    MEDIA, "probe", side_effect=[source_probe, target_probe]
+                ),
+                mock.patch.object(
+                    MEDIA,
+                    "video_frame_timings",
+                    side_effect=[source_frames, target_frames],
+                ),
+                mock.patch.object(
+                    MEDIA, "video_packet_timing", side_effect=packet_timings
+                ) as packet_timing,
+                mock.patch.object(
+                    MEDIA, "mp4_layout", return_value=mock.Mock(faststart=True)
+                ),
+            ):
+                self.assertEqual(
+                    MEDIA.compare_metadata(
+                        source,
+                        target,
+                        MEDIA.Overrides(),
+                        "hevc",
+                        expected_dimensions=(1080, 1440),
+                    ),
+                    [],
+                )
+            self.assertEqual(packet_timing.call_count, 2)
+
     def test_packet_digest_ignores_unrequested_streams(self) -> None:
         process = mock.Mock()
         process.stdout = io.StringIO(
@@ -442,6 +525,34 @@ class ValidationTests(unittest.TestCase):
                 digests = MEDIA.remux_packet_digests(Path("source.mp4"), (1,))
         self.assertEqual(len(digests), 1)
         self.assertEqual(digests[0].count, 1)
+
+    def test_video_packet_timing_streams_and_rejects_malformed_values(self) -> None:
+        process = mock.Mock()
+        process.stdout = io.StringIO(
+            "pts_time=0.100000|dts_time=0.000000|duration_time=0.040000\n"
+            "pts_time=0.060000|dts_time=0.040000|duration_time=0.060000\n"
+        )
+        process.wait.return_value = 0
+        with (
+            mock.patch.object(MEDIA, "require_tool", return_value="ffprobe"),
+            mock.patch.object(MEDIA.subprocess, "Popen", return_value=process),
+        ):
+            self.assertEqual(
+                MEDIA.video_packet_timing(Path("source.mp4")),
+                MEDIA.VideoPacketTiming(0.1, 0.14),
+            )
+
+        malformed = mock.Mock()
+        malformed.stdout = io.StringIO(
+            "pts_time=0.0|dts_time=N/A|duration_time=0.04\n"
+        )
+        malformed.wait.return_value = 0
+        with (
+            mock.patch.object(MEDIA, "require_tool", return_value="ffprobe"),
+            mock.patch.object(MEDIA.subprocess, "Popen", return_value=malformed),
+            self.assertRaisesRegex(MEDIA.MediaError, "malformed packet timing"),
+        ):
+            MEDIA.video_packet_timing(Path("source.mp4"))
 
     def test_stream_verification_allows_container_rounding_only(self) -> None:
         self.assertEqual(MEDIA.stream_timing_tolerance({}, {}), 0.002)
@@ -637,6 +748,140 @@ class ValidationTests(unittest.TestCase):
         self.assertTrue(any("Stream 0 duration differs" in error for error in errors))
         self.assertTrue(any("Duration differs" in error for error in errors))
 
+    def test_hevc_verification_allows_packet_proven_b_frame_durations(self) -> None:
+        source = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "h264",
+                "width": 1080, "height": 1440, "time_base": "1/90000",
+                "start_time": "0.017800", "duration": "11.264656",
+                "nb_frames": "344", "has_b_frames": 0,
+            }],
+            "format": {"start_time": "0.0", "duration": "11.282456"},
+            "chapters": [],
+        }
+        target = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "hevc",
+                "width": 1080, "height": 1440, "time_base": "1/90000",
+                "start_time": "0.017800", "duration": "11.206789",
+                "nb_frames": "344", "has_b_frames": 2,
+            }],
+            "format": {"start_time": "0.0", "duration": "11.263333"},
+            "chapters": [],
+        }
+        frame_proof = MEDIA.FrameTimingProof(
+            endpoint_delta=-0.003056,
+            source_final_duration=0.037300,
+            source_final_timestamp=11.245156,
+            target_final_timestamp=11.245156,
+            target_final_duration=0.034244,
+        )
+        proof = MEDIA.proven_hevc_duration_deltas(
+            source,
+            target,
+            frame_proof,
+            source_packet_timing=MEDIA.VideoPacketTiming(11.264656, 11.282456),
+            target_packet_timing=MEDIA.VideoPacketTiming(11.206789, 11.279400),
+        )
+        self.assertIsNotNone(proof)
+        assert proof is not None
+        self.assertAlmostEqual(proof.stream_delta, -0.057867)
+        self.assertAlmostEqual(proof.format_delta, -0.019123)
+        self.assertEqual(
+            MEDIA.compare_video_probes(
+                source,
+                target,
+                "hevc",
+                expected_dimensions=(1080, 1440),
+                hevc_duration_proof=proof,
+            ),
+            [],
+        )
+
+        self.assertIsNone(MEDIA.proven_hevc_duration_deltas(
+            source,
+            target,
+            frame_proof,
+            source_packet_timing=MEDIA.VideoPacketTiming(11.264656, 11.282456),
+            target_packet_timing=MEDIA.VideoPacketTiming(11.0, 11.279400),
+        ))
+        clipped_target = {
+            **target,
+            "format": {"start_time": "0.0", "duration": "11.20"},
+        }
+        self.assertIsNone(MEDIA.proven_hevc_duration_deltas(
+            source,
+            clipped_target,
+            frame_proof,
+            source_packet_timing=MEDIA.VideoPacketTiming(11.264656, 11.282456),
+            target_packet_timing=MEDIA.VideoPacketTiming(11.206789, 11.279400),
+        ))
+
+        coarse_target = {
+            **target,
+            "streams": [{**target["streams"][0], "time_base": "1/1"}],
+        }
+        self.assertIsNone(MEDIA.proven_hevc_duration_deltas(
+            source,
+            coarse_target,
+            frame_proof,
+            source_packet_timing=MEDIA.VideoPacketTiming(11.264656, 11.282456),
+            target_packet_timing=MEDIA.VideoPacketTiming(11.7, 11.279400),
+        ))
+        self.assertIsNone(MEDIA.proven_hevc_duration_deltas(
+            source,
+            target,
+            frame_proof,
+            source_packet_timing=MEDIA.VideoPacketTiming(11.264656, 11.282456),
+            target_packet_timing=MEDIA.VideoPacketTiming(11.206789, 11.25),
+        ))
+        for malformed_b_frames in (True, "1.9", "17", float("inf")):
+            with self.subTest(has_b_frames=malformed_b_frames):
+                malformed_target = {
+                    **target,
+                    "streams": [{
+                        **target["streams"][0],
+                        "has_b_frames": malformed_b_frames,
+                    }],
+                }
+                self.assertIsNone(MEDIA.proven_hevc_duration_deltas(
+                    source,
+                    malformed_target,
+                    frame_proof,
+                    source_packet_timing=MEDIA.VideoPacketTiming(
+                        11.264656, 11.282456
+                    ),
+                    target_packet_timing=MEDIA.VideoPacketTiming(
+                        11.206789, 11.279400
+                    ),
+                ))
+
+    def test_hevc_probe_rejects_missing_durations_and_inferred_color(self) -> None:
+        source = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "h264",
+                "width": 64, "height": 48, "time_base": "1/90000",
+                "duration": "N/A",
+            }],
+            "format": {},
+            "chapters": [],
+        }
+        target = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "hevc",
+                "width": 64, "height": 48, "time_base": "1/90000",
+                "duration": "1", "color_space": "bt709",
+            }],
+            "format": {"duration": "1"},
+            "chapters": [],
+        }
+        errors = MEDIA.compare_video_probes(
+            source, target, "hevc", expected_dimensions=(64, 48)
+        )
+        self.assertTrue(any("source video stream duration" in error for error in errors))
+        self.assertTrue(any("source format duration" in error for error in errors))
+        self.assertTrue(any("color_space differs" in error for error in errors))
+
     def test_hevc_frame_timing_remains_fail_closed(self) -> None:
         source = (
             MEDIA.FrameTiming(0.0, 0.033333),
@@ -813,7 +1058,7 @@ class ValidationTests(unittest.TestCase):
         source = {
             "streams": [{
                 "codec_type": "video", "codec_name": "h264",
-                "width": 3840, "height": 2160,
+                "width": 3840, "height": 2160, "duration": "1.0",
             }],
             "format": {"duration": "1.0"},
             "chapters": [],
@@ -821,7 +1066,7 @@ class ValidationTests(unittest.TestCase):
         target = {
             "streams": [{
                 "codec_type": "video", "codec_name": "hevc",
-                "width": 1920, "height": 1080,
+                "width": 1920, "height": 1080, "duration": "1.0",
             }],
             "format": {"duration": "1.0"},
             "chapters": [],
@@ -1230,6 +1475,9 @@ class IntegrationTests(unittest.TestCase):
                     "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=5",
                     "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
                     "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-filter:v",
+                    "setparams=range=tv:colorspace=bt709:color_trc=bt709:"
+                    "color_primaries=bt709",
                     "-c:a", "aac", "-shortest", str(source),
                 ],
                 check=True,
@@ -1247,6 +1495,10 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual([stream["codec_type"] for stream in streams], ["video", "audio"])
             self.assertEqual(streams[0]["codec_name"], "hevc")
             self.assertEqual(MEDIA.effective_dimensions(streams[0]), (32, 24))
+            self.assertEqual(
+                [streams[0].get(field) for field in MEDIA.COLOR_FIELDS],
+                ["tv", "bt709", "bt709", "bt709", "left"],
+            )
             self.assertEqual(streams[1]["codec_name"], "aac")
             MEDIA.verify_files(source, output, max_long_edge=32)
 
@@ -1260,8 +1512,12 @@ class IntegrationTests(unittest.TestCase):
                     "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
                     "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=30",
                     "-frames:v", "6", "-vf",
-                    "setpts=N/(30*TB)+if(gte(N\\,3)\\,0.05/TB\\,0)",
+                    "setpts=N/(30*TB)+if(gte(N\\,3)\\,0.05/TB\\,0),"
+                    "setparams=range=tv:colorspace=bt709:color_trc=bt709:"
+                    "color_primaries=bt709",
                     "-fps_mode", "vfr", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-color_range", "tv", "-colorspace", "bt709",
+                    "-color_trc", "bt709", "-color_primaries", "bt709",
                     str(source),
                 ],
                 check=True,
@@ -1316,7 +1572,11 @@ class IntegrationTests(unittest.TestCase):
                 [
                     "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
                     "-f", "lavfi", "-i", "testsrc2=size=96x64:rate=5", "-t", "1",
-                    "-vf", "setsar=2/1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-vf", "setsar=2/1,setparams=range=tv:colorspace=bt709:"
+                    "color_trc=bt709:color_primaries=bt709", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", "-color_range", "tv",
+                    "-colorspace", "bt709", "-color_trc", "bt709",
+                    "-color_primaries", "bt709",
                     str(source),
                 ],
                 check=True,
