@@ -168,6 +168,12 @@ class PreparedEdit:
 
 
 @dataclass(frozen=True)
+class OutputTarget:
+    path: Path
+    identity: tuple[int, int, int, int] | None
+
+
+@dataclass(frozen=True)
 class FrameTiming:
     timestamp: float
     duration: float
@@ -1740,10 +1746,26 @@ def compare_video_probes(
                 errors.append(
                     f"Video dimensions differ: expected {dimensions}, got {target_dimensions}"
                 )
-            if mode == "hevc" and require_square_pixels and sample_aspect_ratio(target) != 1:
+            if mode == "hevc":
+                if require_square_pixels:
+                    if sample_aspect_ratio(target) != 1:
+                        errors.append(
+                            "Video sample aspect ratio is not square: "
+                            f"{target.get('sample_aspect_ratio', 'unknown')}"
+                        )
+                elif (
+                    sample_aspect_ratio(source) or Fraction(1)
+                ) != (sample_aspect_ratio(target) or Fraction(1)):
+                    errors.append(
+                        "Video sample aspect ratio differs: "
+                        f"{source.get('sample_aspect_ratio', 'unknown')} -> "
+                        f"{target.get('sample_aspect_ratio', 'unknown')}"
+                    )
+            if source.get("field_order") != target.get("field_order"):
                 errors.append(
-                    "Video sample aspect ratio is not square: "
-                    f"{target.get('sample_aspect_ratio', 'unknown')}"
+                    "Video field order differs: "
+                    f"{source.get('field_order', 'unknown')} -> "
+                    f"{target.get('field_order', 'unknown')}"
                 )
             if mode == "verify" and (source_dimensions[0] > source_dimensions[1]) != (
                 target_dimensions[0] > target_dimensions[1]
@@ -1978,6 +2000,22 @@ def compare_metadata(
             for tag, value in actual_dates.items():
                 if not value.startswith(expected_date):
                     errors.append(f"Image date differs in {tag}: {value}")
+        else:
+            actual_dates = date_values(target_meta, kind)
+            required_names = {"CreateDate", "TrackCreateDate", "MediaCreateDate"}
+            if any(key.endswith(":CreationDate") for key in source_meta):
+                required_names.add("CreationDate")
+            for name in sorted(required_names):
+                values = [
+                    value
+                    for key, value in actual_dates.items()
+                    if key.rsplit(":", 1)[-1] == name
+                ]
+                if not values:
+                    errors.append(f"Video date representation is missing: {name}")
+                for value in values:
+                    if not is_expected_capture_date(value, overrides.date, kind):
+                        errors.append(f"Video date differs in {name}: {value}")
     else:
         expected_dates = date_values(source_meta, kind)
         actual_dates = date_values(target_meta, kind)
@@ -2167,18 +2205,23 @@ def verify_files(
     print("Verification: OK")
 
 
-def validate_output_path(source: Path, value: str | Path, force: bool) -> Path:
+def validate_output_path(
+    source: Path, value: str | Path, force: bool
+) -> OutputTarget:
     requested = Path(value).expanduser()
     output = requested.parent.resolve() / requested.name
-    if os.path.lexists(output) and output.is_symlink():
+    exists = os.path.lexists(output)
+    if exists and output.is_symlink():
         raise MediaError(f"Refusing a symbolic-link output: {output}")
     if output == source or (output.exists() and os.path.samefile(source, output)):
         raise MediaError("Source and output must be different files.")
-    if os.path.lexists(output) and not force:
+    if exists and not output.is_file():
+        raise MediaError(f"Output is not a regular file: {output}")
+    if exists and not force:
         raise MediaError(f"Output already exists; use --force to replace it: {output}")
     if not output.parent.is_dir():
         raise MediaError(f"Output directory does not exist: {output.parent}")
-    return output
+    return OutputTarget(output, file_identity(output) if exists else None)
 
 
 def temporary_output(output: Path) -> Path:
@@ -2189,9 +2232,19 @@ def temporary_output(output: Path) -> Path:
     return Path(name)
 
 
-def publish(temporary: Path, output: Path, force: bool) -> None:
-    if os.path.lexists(output) and not force:
-        raise MediaError(f"Output appeared before publication; refusing to replace it: {output}")
+def publish(temporary: Path, target: OutputTarget) -> None:
+    output = target.path
+    if target.identity is None:
+        if os.path.lexists(output):
+            raise MediaError(
+                f"Output appeared before publication; refusing to replace it: {output}"
+            )
+    elif (
+        output.is_symlink()
+        or not output.is_file()
+        or file_identity(output) != target.identity
+    ):
+        raise MediaError(f"Output changed before publication: {output}")
     os.replace(temporary, output)
 
 
@@ -2322,6 +2375,11 @@ def assert_hevc_supported(
         raise MediaError("The HEVC preset requires exactly one video stream.")
     stream = streams[0]
     validated_stream_rotation(stream)
+    if stream.get("field_order") != "progressive":
+        raise MediaError(
+            "The HEVC preset refuses interlaced or unknown field order: "
+            f"{stream.get('field_order', 'unknown')}."
+        )
     side_types = {str(item.get("side_data_type", "")).lower() for item in stream.get("side_data_list", [])}
     if stream.get("color_transfer") in {"arib-std-b67", "smpte2084"} or any(
         "dovi" in item or "mastering display" in item for item in side_types
@@ -2501,7 +2559,8 @@ def transform(
     source_kind = media_kind(source)
     if source_kind != "video":
         raise MediaError("FFmpeg transformations support videos only.")
-    output = validate_output_path(source, output_value, force)
+    target = validate_output_path(source, output_value, force)
+    output = target.path
     if media_kind(output) != source_kind:
         raise MediaError("Input and output must both be images or both be videos.")
     validate_overrides(overrides)
@@ -2609,7 +2668,7 @@ def transform(
                 "HEVC output is not smaller; refusing to publish. "
                 + size_summary(source_size, output_size)
             )
-        publish(temporary, output, force)
+        publish(temporary, target)
         print(f"Output: {output}")
         if mode == "hevc":
             print(size_summary(source_size, output_size))
