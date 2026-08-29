@@ -54,7 +54,33 @@ IMPORTANT_TAGS = (
     "-Android*", "-Xiaomi*", "-VideoFileType", "-XMP-digiKam:TagsList",
     "-PreviewImage",
 )
-COLOR_FIELDS = ("color_range", "color_space", "color_transfer", "color_primaries")
+COLOR_FIELDS = (
+    "color_range", "color_space", "color_transfer", "color_primaries",
+    "chroma_location",
+)
+HEVC_COLOR_VALUES = {
+    "color_range": frozenset({"unknown", "tv", "pc"}),
+    "color_space": frozenset({
+        "unknown", "gbr", "bt709", "fcc", "bt470bg", "smpte170m",
+        "smpte240m", "ycgco", "ycgco-re", "ycgco-ro", "bt2020nc",
+        "bt2020c", "smpte2085", "chroma-derived-nc", "chroma-derived-c",
+        "ictcp", "ipt-c2",
+    }),
+    "color_transfer": frozenset({
+        "unknown", "bt709", "bt470m", "bt470bg", "smpte170m", "smpte240m",
+        "linear", "log100", "log316", "iec61966-2-4", "bt1361e",
+        "iec61966-2-1", "bt2020-10", "bt2020-12", "smpte2084", "smpte428",
+        "arib-std-b67", "vlog",
+    }),
+    "color_primaries": frozenset({
+        "unknown", "bt709", "bt470m", "bt470bg", "smpte170m", "smpte240m",
+        "film", "bt2020", "smpte428", "smpte431", "smpte432", "jedec-p22",
+        "ebu3213", "vgamut",
+    }),
+    "chroma_location": frozenset({
+        "unknown", "left", "center", "topleft", "top", "bottomleft", "bottom",
+    }),
+}
 HEVC_CRF = 20
 HEVC_PRESET = "slow"
 HEVC_PIXEL_FORMAT = "yuv420p10le"
@@ -65,6 +91,7 @@ HEVC_SOURCE_PIXEL_FORMATS = frozenset({
     "yuvj420p",
 })
 TIMING_ROUNDING_TOLERANCE = 0.002
+MAX_HEVC_REORDERED_FRAMES = 16
 
 
 class MediaError(RuntimeError):
@@ -148,6 +175,21 @@ class FrameTiming:
 class FrameTimingProof:
     endpoint_delta: float
     source_final_duration: float
+    source_final_timestamp: float = 0.0
+    target_final_timestamp: float = 0.0
+    target_final_duration: float = 0.0
+
+
+@dataclass(frozen=True)
+class HevcDurationProof:
+    stream_delta: float
+    format_delta: float
+
+
+@dataclass(frozen=True)
+class VideoPacketTiming:
+    decode_duration: float
+    presentation_endpoint: float
 
 
 @dataclass(frozen=True)
@@ -332,6 +374,88 @@ def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
             raise MediaError(f"Non-increasing video timestamp at frame {position}: {path}")
         timings.append(FrameTiming(timestamp, duration))
     return tuple(timings)
+
+
+def video_packet_timing(path: Path) -> VideoPacketTiming:
+    command = [
+        require_tool("ffprobe"), "-v", "error", "-select_streams", "v:0",
+        "-show_packets", "-show_entries", "packet=pts_time,dts_time,duration_time",
+        "-of", "compact=p=0:nk=0", str(path),
+    ]
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as diagnostics:
+        try:
+            process = subprocess.Popen(
+                command,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                stdout=subprocess.PIPE,
+                stderr=diagnostics,
+            )
+        except OSError as error:
+            raise MediaError(f"Could not run {command[0]}: {error}") from error
+
+        assert process.stdout is not None
+        first_dts: float | None = None
+        final_decode_endpoint: float | None = None
+        final_presentation_endpoint: float | None = None
+        malformed = False
+        try:
+            for raw_line in process.stdout:
+                fields: dict[str, str] = {}
+                for item in raw_line.rstrip("\r\n").split("|"):
+                    if "=" not in item:
+                        malformed = True
+                        continue
+                    key, value = item.split("=", 1)
+                    if key in fields:
+                        malformed = True
+                    fields[key] = value
+                pts = numeric_time(fields.get("pts_time"))
+                dts = numeric_time(fields.get("dts_time"))
+                duration = numeric_time(fields.get("duration_time"))
+                if pts is None or dts is None or duration is None or duration <= 0:
+                    malformed = True
+                    continue
+                first_dts = dts if first_dts is None else min(first_dts, dts)
+                decode_endpoint = dts + duration
+                presentation_endpoint = pts + duration
+                final_decode_endpoint = (
+                    decode_endpoint
+                    if final_decode_endpoint is None
+                    else max(final_decode_endpoint, decode_endpoint)
+                )
+                final_presentation_endpoint = (
+                    presentation_endpoint
+                    if final_presentation_endpoint is None
+                    else max(final_presentation_endpoint, presentation_endpoint)
+                )
+        except BaseException:
+            process.stdout.close()
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+            raise
+        process.stdout.close()
+        returncode = process.wait()
+        diagnostics.seek(0)
+        detail = diagnostics.read().strip()
+    if returncode:
+        raise MediaError(
+            f"Command failed ({returncode}): {shlex.join(command)}"
+            + (f"\n{detail}" if detail else "")
+        )
+    if (
+        malformed
+        or first_dts is None
+        or final_decode_endpoint is None
+        or final_presentation_endpoint is None
+    ):
+        raise MediaError(f"ffprobe returned malformed packet timing data for {path}")
+    decode_duration = final_decode_endpoint - first_dts
+    if not math.isfinite(decode_duration) or decode_duration <= 0:
+        raise MediaError(f"Malformed video packet duration: {path}")
+    return VideoPacketTiming(decode_duration, final_presentation_endpoint)
 
 
 def stream_indexes(data: dict[str, Any]) -> tuple[int, ...]:
@@ -1029,7 +1153,13 @@ def compare_hevc_frame_timings(
                 f"{endpoint_delta}"
             ], None
         endpoint_delta = fallback_endpoint_delta
-    return [], FrameTimingProof(endpoint_delta, source_final.duration)
+    return [], FrameTimingProof(
+        endpoint_delta,
+        source_final.duration,
+        source_final.timestamp,
+        target_final.timestamp,
+        target_final.duration,
+    )
 
 
 def compare_remux_packet_digests(
@@ -1204,6 +1334,141 @@ def proven_hevc_duration_delta(
     return proof.endpoint_delta if matching_delta is None else matching_delta
 
 
+def hevc_duration_deltas_match(
+    source_probe: dict[str, Any],
+    target_probe: dict[str, Any],
+    expected_delta: float,
+) -> bool:
+    source_video = video_streams(source_probe)[0]
+    target_video = video_streams(target_probe)[0]
+    pairs = (
+        (
+            numeric_time(source_video.get("duration")),
+            numeric_time(target_video.get("duration")),
+            stream_timing_tolerance(source_video, target_video),
+        ),
+        (
+            numeric_time(source_probe.get("format", {}).get("duration")),
+            numeric_time(target_probe.get("format", {}).get("duration")),
+            TIMING_ROUNDING_TOLERANCE,
+        ),
+    )
+    return all(
+        source_duration is not None
+        and target_duration is not None
+        and math.isclose(
+            target_duration - source_duration,
+            expected_delta,
+            rel_tol=0.0,
+            abs_tol=tolerance,
+        )
+        for source_duration, target_duration, tolerance in pairs
+    )
+
+
+def proven_hevc_duration_deltas(
+    source_probe: dict[str, Any],
+    target_probe: dict[str, Any],
+    frame_proof: FrameTimingProof,
+    source_packet_timing: VideoPacketTiming,
+    target_packet_timing: VideoPacketTiming,
+) -> HevcDurationProof | None:
+    source_video = video_streams(source_probe)[0]
+    target_video = video_streams(target_probe)[0]
+    source_stream_duration = numeric_time(source_video.get("duration"))
+    target_stream_duration = numeric_time(target_video.get("duration"))
+    source_format = source_probe.get("format", {})
+    target_format = target_probe.get("format", {})
+    source_format_duration = numeric_time(source_format.get("duration"))
+    target_format_duration = numeric_time(target_format.get("duration"))
+    target_format_start = numeric_time(target_format.get("start_time"))
+    if None in (
+        source_stream_duration,
+        target_stream_duration,
+        source_format_duration,
+        target_format_duration,
+        target_format_start,
+    ):
+        return None
+    assert source_stream_duration is not None
+    assert target_stream_duration is not None
+    assert source_format_duration is not None
+    assert target_format_duration is not None
+    assert target_format_start is not None
+
+    stream_tolerance = stream_timing_tolerance(
+        source_video,
+        target_video,
+        maximum=TIMING_ROUNDING_TOLERANCE,
+    )
+    if not (
+        math.isclose(
+            source_stream_duration,
+            source_packet_timing.decode_duration,
+            rel_tol=0.0,
+            abs_tol=stream_tolerance,
+        )
+        and math.isclose(
+            target_stream_duration,
+            target_packet_timing.decode_duration,
+            rel_tol=0.0,
+            abs_tol=stream_tolerance,
+        )
+    ):
+        return None
+
+    reordered_frames = frame_count(target_video.get("has_b_frames"))
+    if (
+        reordered_frames is None
+        or reordered_frames <= 0
+        or reordered_frames > MAX_HEVC_REORDERED_FRAMES
+    ):
+        return None
+    source_frame_endpoint = (
+        frame_proof.source_final_timestamp + frame_proof.source_final_duration
+    )
+    target_frame_endpoint = (
+        frame_proof.target_final_timestamp + frame_proof.target_final_duration
+    )
+    if not (
+        math.isclose(
+            source_packet_timing.presentation_endpoint,
+            source_frame_endpoint,
+            rel_tol=0.0,
+            abs_tol=TIMING_ROUNDING_TOLERANCE,
+        )
+        and math.isclose(
+            target_packet_timing.presentation_endpoint,
+            target_frame_endpoint,
+            rel_tol=0.0,
+            abs_tol=TIMING_ROUNDING_TOLERANCE,
+        )
+        and math.isclose(
+            target_packet_timing.presentation_endpoint
+            - source_packet_timing.presentation_endpoint,
+            frame_proof.endpoint_delta,
+            rel_tol=0.0,
+            abs_tol=TIMING_ROUNDING_TOLERANCE,
+        )
+    ):
+        return None
+    stream_delta = target_stream_duration - source_stream_duration
+    format_delta = target_format_duration - source_format_duration
+    maximum_stream_delta = frame_proof.source_final_duration * (reordered_frames + 1)
+    target_format_endpoint = target_format_start + target_format_duration
+    if (
+        stream_delta > stream_tolerance
+        or abs(stream_delta) > maximum_stream_delta + stream_tolerance
+        or format_delta > TIMING_ROUNDING_TOLERANCE
+        or abs(format_delta)
+        > frame_proof.source_final_duration + TIMING_ROUNDING_TOLERANCE
+        or target_format_endpoint
+        < frame_proof.target_final_timestamp - TIMING_ROUNDING_TOLERANCE
+    ):
+        return None
+    return HevcDurationProof(stream_delta, format_delta)
+
+
 def compare_video_probes(
     source_probe: dict[str, Any],
     target_probe: dict[str, Any],
@@ -1211,6 +1476,7 @@ def compare_video_probes(
     expected_dimensions: tuple[int, int] | None = None,
     require_square_pixels: bool = False,
     allowed_hevc_duration_delta: float | None = None,
+    hevc_duration_proof: HevcDurationProof | None = None,
     remux_packet_proof: Sequence[PacketDigest | None] | None = None,
 ) -> list[str]:
     errors: list[str] = []
@@ -1224,6 +1490,18 @@ def compare_video_probes(
         or len(video_streams(target_probe)) != 1
     ):
         return ["HEVC verification requires exactly one video stream"]
+    if mode == "hevc":
+        source_video = video_streams(source_probe)[0]
+        target_video = video_streams(target_probe)[0]
+        duration_values = (
+            ("source video stream", source_video.get("duration")),
+            ("target video stream", target_video.get("duration")),
+            ("source format", source_probe.get("format", {}).get("duration")),
+            ("target format", target_probe.get("format", {}).get("duration")),
+        )
+        for label, value in duration_values:
+            if numeric_time(value) is None:
+                errors.append(f"HEVC {label} duration is unavailable")
 
     for position, (source, target) in enumerate(zip(source_streams, target_streams)):
         source_type, target_type = source.get("codec_type"), target.get("codec_type")
@@ -1244,7 +1522,7 @@ def compare_video_probes(
         if source_type == "video":
             for name in COLOR_FIELDS:
                 value = source.get(name)
-                if value is not None and target.get(name) != value:
+                if target.get(name) != value:
                     errors.append(
                         f"Video stream {position} {name} differs: {value} -> {target.get(name)}"
                     )
@@ -1312,10 +1590,17 @@ def compare_video_probes(
                     and mode == "hevc"
                     and source_type == "video"
                     and target_value is not None
-                    and allowed_hevc_duration_delta is not None
+                    and (
+                        allowed_hevc_duration_delta is not None
+                        or hevc_duration_proof is not None
+                    )
                     and math.isclose(
                         target_value - source_value,
-                        allowed_hevc_duration_delta,
+                        (
+                            hevc_duration_proof.stream_delta
+                            if hevc_duration_proof is not None
+                            else allowed_hevc_duration_delta
+                        ),
                         rel_tol=0.0,
                         abs_tol=tolerance,
                     )
@@ -1369,11 +1654,18 @@ def compare_video_probes(
             not duration_matches
             and mode == "hevc"
             and target_duration is not None
-            and allowed_hevc_duration_delta is not None
+            and (
+                allowed_hevc_duration_delta is not None
+                or hevc_duration_proof is not None
+            )
         ):
             duration_matches = math.isclose(
                 target_duration - source_duration,
-                allowed_hevc_duration_delta,
+                (
+                    hevc_duration_proof.format_delta
+                    if hevc_duration_proof is not None
+                    else allowed_hevc_duration_delta
+                ),
                 rel_tol=0.0,
                 abs_tol=TIMING_ROUNDING_TOLERANCE,
             )
@@ -1478,6 +1770,7 @@ def compare_metadata(
         source_probe, target_probe = probe(source), probe(target)
         if mode in {"hevc", "remux", "verify"}:
             allowed_hevc_duration_delta: float | None = None
+            hevc_duration_proof: HevcDurationProof | None = None
             remux_packet_proof: Sequence[PacketDigest | None] | None = None
             source_videos = video_streams(source_probe)
             target_videos = video_streams(target_probe)
@@ -1514,6 +1807,18 @@ def compare_metadata(
                     allowed_hevc_duration_delta = proven_hevc_duration_delta(
                         source_probe, target_probe, frame_timing_proof
                     )
+                    if not hevc_duration_deltas_match(
+                        source_probe,
+                        target_probe,
+                        allowed_hevc_duration_delta,
+                    ):
+                        hevc_duration_proof = proven_hevc_duration_deltas(
+                            source_probe,
+                            target_probe,
+                            frame_timing_proof,
+                            video_packet_timing(source),
+                            video_packet_timing(target),
+                        )
             if mode == "remux":
                 source_packet_digests = remux_packet_digests(
                     source, stream_indexes(source_probe)
@@ -1558,6 +1863,7 @@ def compare_metadata(
                     expected_dimensions=expected_dimensions,
                     require_square_pixels=require_square_pixels,
                     allowed_hevc_duration_delta=allowed_hevc_duration_delta,
+                    hevc_duration_proof=hevc_duration_proof,
                     remux_packet_proof=remux_packet_proof,
                 )
             )
@@ -1876,8 +2182,28 @@ def remux_arguments(source: Path, target: Path) -> list[str]:
     ]
 
 
+def hevc_color_filter(source_stream: dict[str, Any]) -> str | None:
+    option_names = {
+        "color_range": "range",
+        "color_space": "colorspace",
+        "color_transfer": "color_trc",
+        "color_primaries": "color_primaries",
+        "chroma_location": "chroma_location",
+    }
+    values: list[str] = []
+    for field in COLOR_FIELDS:
+        value = str(source_stream.get(field, "unknown"))
+        if value not in HEVC_COLOR_VALUES[field]:
+            raise MediaError(f"The HEVC preset cannot preserve {field}={value}.")
+        values.append(f"{option_names[field]}={value}")
+    return "setparams=" + ":".join(values) if values else None
+
+
 def hevc_arguments(
-    source: Path, target: Path, max_long_edge: int | None = None
+    source: Path,
+    target: Path,
+    max_long_edge: int | None = None,
+    source_stream: dict[str, Any] | None = None,
 ) -> list[str]:
     arguments = [
         "-y", "-i", str(source), "-map", "0", "-map_metadata", "0",
@@ -1886,13 +2212,19 @@ def hevc_arguments(
         "-pix_fmt:v:0", HEVC_PIXEL_FORMAT, "-tag:v:0", "hvc1",
         "-fps_mode:v:0", "passthrough", "-enc_time_base:v:0", "demux",
     ]
+    filters: list[str] = []
     if max_long_edge is not None:
-        scale = (
+        filters.append(
             f"scale=w='min({max_long_edge},iw)':h='min({max_long_edge},ih)':"
             "force_original_aspect_ratio=decrease:force_divisible_by=2:"
             "flags=lanczos+accurate_rnd:reset_sar=1"
         )
-        arguments.extend(["-filter:v:0", scale])
+    if source_stream is not None:
+        color_filter = hevc_color_filter(source_stream)
+        if color_filter is not None:
+            filters.append(color_filter)
+    if filters:
+        arguments.extend(["-filter:v:0", ",".join(filters)])
     arguments.extend(["-movflags", "+faststart+use_metadata_tags", str(target)])
     return arguments
 
@@ -1977,7 +2309,12 @@ def transform(
                 assert source_stream is not None
                 expected_dimensions = expected_hevc_dimensions(source_stream, max_long_edge)
                 assert_hevc_supported(source_probe, max_long_edge=max_long_edge)
-                arguments = hevc_arguments(source, temporary, max_long_edge)
+                arguments = hevc_arguments(
+                    source,
+                    temporary,
+                    max_long_edge,
+                    source_stream=source_stream,
+                )
             else:
                 raise MediaError(f"Unknown transform mode: {mode}")
             ffmpeg_run(
