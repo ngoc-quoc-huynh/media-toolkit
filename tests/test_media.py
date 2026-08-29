@@ -238,6 +238,38 @@ class ValidationTests(unittest.TestCase):
             "2026:08:19 16:05:00+02:00", "2026-08-19 14:05", "video"
         ))
 
+    def test_video_date_edit_verifies_every_written_representation(self) -> None:
+        source = {
+            "QuickTime:CreateDate": "2020:01:01 01:02:03",
+            "Track1:TrackCreateDate": "2020:01:01 01:02:03",
+            "Track1:MediaCreateDate": "2020:01:01 01:02:03",
+            "Keys:CreationDate": "2020:01:01 01:02:03+00:00",
+        }
+        target = {
+            "QuickTime:CreateDate": "2026:08:19 14:05:00",
+            "Track1:TrackCreateDate": "2020:01:01 01:02:03",
+            "Track1:MediaCreateDate": "2020:01:01 01:02:03",
+        }
+        with (
+            mock.patch.object(MEDIA, "exif_json", side_effect=[source, target]),
+            mock.patch.object(MEDIA, "probe", return_value={}),
+        ):
+            errors = MEDIA.compare_metadata(
+                Path("source.mp4"),
+                Path("target.mp4"),
+                MEDIA.Overrides(date="2026-08-19 14:05"),
+                "edit",
+            )
+        self.assertIn("Video date representation is missing: CreationDate", errors)
+        self.assertIn(
+            "Video date differs in TrackCreateDate: 2020:01:01 01:02:03",
+            errors,
+        )
+        self.assertIn(
+            "Video date differs in MediaCreateDate: 2020:01:01 01:02:03",
+            errors,
+        )
+
     def test_tag_changes_are_ordered_and_deduplicated(self) -> None:
         overrides = MEDIA.Overrides(tagremove=["a"], tagadd=["b", "c", "c"])
         self.assertEqual(MEDIA.apply_tag_changes(["a", "b"], overrides), ["b", "c"])
@@ -266,7 +298,10 @@ class ValidationTests(unittest.TestCase):
     def test_hevc_rejects_alpha_and_multiple_video_streams(self) -> None:
         with self.assertRaisesRegex(MEDIA.MediaError, "alpha"):
             MEDIA.assert_hevc_supported({
-                "streams": [{"codec_type": "video", "pix_fmt": "gbrap10le"}],
+                "streams": [{
+                    "codec_type": "video", "pix_fmt": "gbrap10le",
+                    "field_order": "progressive",
+                }],
             })
         with self.assertRaisesRegex(MEDIA.MediaError, "exactly one"):
             MEDIA.assert_hevc_supported({
@@ -281,6 +316,7 @@ class ValidationTests(unittest.TestCase):
             "streams": [{
                 "codec_type": "video", "codec_name": "hevc",
                 "pix_fmt": "yuv420p10le", "width": 3840, "height": 2160,
+                "field_order": "progressive",
             }],
         }
         with self.assertRaisesRegex(MEDIA.MediaError, "already uses HEVC"):
@@ -292,9 +328,19 @@ class ValidationTests(unittest.TestCase):
                     MEDIA.assert_hevc_supported({
                         "streams": [{
                             "codec_type": "video", "codec_name": "h264",
-                            "pix_fmt": pixel_format,
+                            "pix_fmt": pixel_format, "field_order": "progressive",
                         }],
                     })
+
+    def test_hevc_rejects_interlaced_or_unknown_field_order(self) -> None:
+        for field_order in (None, "unknown", "tt", "bb", "tb", "bt"):
+            with self.subTest(field_order=field_order):
+                stream = {
+                    "codec_type": "video", "codec_name": "h264",
+                    "pix_fmt": "yuv420p", "field_order": field_order,
+                }
+                with self.assertRaisesRegex(MEDIA.MediaError, "field order"):
+                    MEDIA.assert_hevc_supported({"streams": [stream]})
 
     def test_fixed_hevc_arguments_and_expected_dimensions(self) -> None:
         self.assertEqual(
@@ -394,6 +440,7 @@ class ValidationTests(unittest.TestCase):
             "streams": [{
                 "codec_type": "video", "codec_name": "h264",
                 "pix_fmt": "yuv420p", "width": 64, "height": 48,
+                "field_order": "progressive",
             }],
         }
 
@@ -453,6 +500,30 @@ class ValidationTests(unittest.TestCase):
         errors = MEDIA.compare_video_probes(source, changed, "remux")
         self.assertTrue(any("time base differs" in error for error in errors))
         self.assertTrue(any("Duration differs" in error for error in errors))
+
+    def test_hevc_verification_checks_field_order_and_unscaled_sar(self) -> None:
+        source = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "h264", "width": 720,
+                "height": 576, "sample_aspect_ratio": "16:15",
+                "field_order": "progressive", "duration": "1.0",
+            }],
+            "format": {"duration": "1.0"},
+            "chapters": [],
+        }
+        target = {
+            "streams": [{
+                **source["streams"][0], "codec_name": "hevc",
+                "sample_aspect_ratio": "1:1", "field_order": "tt",
+            }],
+            "format": {"duration": "1.0"},
+            "chapters": [],
+        }
+        errors = MEDIA.compare_video_probes(
+            source, target, "hevc", expected_dimensions=(720, 576)
+        )
+        self.assertTrue(any("sample aspect ratio differs" in error for error in errors))
+        self.assertTrue(any("field order differs" in error for error in errors))
 
     def test_remux_rotation_verification_allows_only_display_matrix_change(self) -> None:
         source = {
@@ -1386,6 +1457,29 @@ class PathSafetyTests(unittest.TestCase):
         temporary = MEDIA.temporary_output(self.directory / "output.mp4")
         self.addCleanup(temporary.unlink, missing_ok=True)
         self.assertTrue(temporary.is_file())
+
+    def test_publication_rejects_an_output_that_appeared_with_force(self) -> None:
+        output = self.directory / "output.mp4"
+        target = MEDIA.validate_output_path(self.source.resolve(), output, True)
+        temporary = MEDIA.temporary_output(output)
+        self.addCleanup(temporary.unlink, missing_ok=True)
+        temporary.write_bytes(b"prepared")
+        output.write_bytes(b"appeared")
+        with self.assertRaisesRegex(MEDIA.MediaError, "appeared before publication"):
+            MEDIA.publish(temporary, target)
+        self.assertEqual(output.read_bytes(), b"appeared")
+
+    def test_publication_rejects_a_changed_forced_output(self) -> None:
+        output = self.directory / "output.mp4"
+        output.write_bytes(b"original")
+        target = MEDIA.validate_output_path(self.source.resolve(), output, True)
+        temporary = MEDIA.temporary_output(output)
+        self.addCleanup(temporary.unlink, missing_ok=True)
+        temporary.write_bytes(b"prepared")
+        output.write_bytes(b"changed after validation")
+        with self.assertRaisesRegex(MEDIA.MediaError, "changed before publication"):
+            MEDIA.publish(temporary, target)
+        self.assertEqual(output.read_bytes(), b"changed after validation")
 
     def test_ffmpeg_transform_rejects_images(self) -> None:
         image = self.directory / "source.jpg"

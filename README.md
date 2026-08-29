@@ -67,7 +67,8 @@ are allowed. Videos must also use faststart. The final summary lists the scan co
   resolution; HEVC re-encoding is accepted only when `-r 1080p` actually downscales a larger video.
 - HEVC keeps the source resolution by default. `-r 1080p` (`--resolution 1080p`) uses high-quality Lanczos downscaling,
   preserves the aspect ratio, and never upscales; 16:9 4K becomes 1920x1080 and portrait video becomes 1080x1920.
-- HEVC refuses HDR/Dolby Vision, alpha, multiple video streams, malformed rotation, and lossy pixel-format reductions.
+- HEVC refuses HDR/Dolby Vision, interlaced video, alpha, multiple video streams, malformed rotation, and lossy
+  pixel-format reductions.
 - HEVC publishes only a verified output that is smaller than the source. CRF does not guarantee a reduction, so an
   equal-size or larger temporary output is deleted and reported as a failure.
 - Edits use verified temporary files and atomic replacement. Existing outputs require `--force`; symbolic-link targets
