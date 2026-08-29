@@ -27,7 +27,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("file", nargs="?")
     parser.add_argument("-g", "--gps")
-    parser.add_argument("-d", "--date")
+    parser.add_argument(
+        "-d", "--date", metavar="DATE",
+        help="capture date/time (YYYY-MM-DD [HH:MM])",
+    )
     parser.add_argument("-t", "--tag", "--tags", action="append", default=[])
     parser.add_argument("-m", "--tag-mode", choices=("append", "replace"))
     parser.add_argument("-c", "--copy-meta", nargs=2, metavar=("SOURCE", "TARGET"))
