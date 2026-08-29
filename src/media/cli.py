@@ -350,6 +350,30 @@ def stream_indexes(data: dict[str, Any]) -> tuple[int, ...]:
     return tuple(indexes)
 
 
+def copied_stream_packet_spec(
+    source: dict[str, Any], target: dict[str, Any]
+) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]] | None:
+    source_streams = list(source.get("streams", []))
+    target_streams = list(target.get("streams", []))
+    if len(source_streams) != len(target_streams) or any(
+        source_stream.get("codec_type") != target_stream.get("codec_type")
+        for source_stream, target_stream in zip(source_streams, target_streams)
+    ):
+        return None
+    source_indexes = stream_indexes(source)
+    target_indexes = stream_indexes(target)
+    positions = tuple(
+        position
+        for position, stream in enumerate(source_streams)
+        if stream.get("codec_type") != "video"
+    )
+    return (
+        positions,
+        tuple(source_indexes[position] for position in positions),
+        tuple(target_indexes[position] for position in positions),
+    )
+
+
 def remux_packet_digests(
     path: Path, indexes: Sequence[int]
 ) -> tuple[PacketDigest, ...]:
@@ -382,13 +406,17 @@ def remux_packet_digests(
             for raw_line in process.stdout:
                 line = raw_line.rstrip("\r\n")
                 match = re.match(r"stream_index=(\d+)\|(.*)", line)
-                fields = match.group(2) if match is not None else ""
+                if match is None:
+                    malformed = True
+                    continue
+                stream_index = int(match.group(1))
+                if stream_index not in positions:
+                    continue
+                fields = match.group(2)
                 duration_match = re.search(r"(?:^|\|)duration=(\d+)(?:\||$)", fields)
                 flags_match = re.search(r"(?:^|\|)flags=([^|]*)(?:\||$)", fields)
                 if (
-                    match is None
-                    or int(match.group(1)) not in positions
-                    or re.search(r"(?:^|\|)pts=-?\d+(?:\||$)", fields)
+                    re.search(r"(?:^|\|)pts=-?\d+(?:\||$)", fields)
                     is None
                     or re.search(r"(?:^|\|)dts=-?\d+(?:\||$)", fields)
                     is None
@@ -402,7 +430,7 @@ def remux_packet_digests(
                 ):
                     malformed = True
                     continue
-                position = positions[int(match.group(1))]
+                position = positions[stream_index]
                 duration = int(duration_match.group(1))
                 counts[position] += 1
                 digests[position].update(fields.encode())
@@ -1005,16 +1033,79 @@ def compare_hevc_frame_timings(
 
 
 def compare_remux_packet_digests(
-    source: Sequence[PacketDigest], target: Sequence[PacketDigest]
+    source: Sequence[PacketDigest],
+    target: Sequence[PacketDigest],
+    *,
+    stream_positions: Sequence[int] | None = None,
 ) -> list[str]:
     if len(source) != len(target):
         return [f"Packet stream count differs: {len(source)} -> {len(target)}"]
     errors: list[str] = []
     for position, (source_digest, target_digest) in enumerate(zip(source, target)):
+        stream_position = (
+            stream_positions[position]
+            if stream_positions is not None and position < len(stream_positions)
+            else position
+        )
         if source_digest.count == 0 or target_digest.count == 0:
-            errors.append(f"Stream {position} packet proof is unavailable")
+            errors.append(f"Stream {stream_position} packet proof is unavailable")
         elif source_digest != target_digest:
-            errors.append(f"Stream {position} packets differ")
+            errors.append(f"Stream {stream_position} packets differ")
+    return errors
+
+
+def chapter_time(chapter: dict[str, Any], field: str) -> float | None:
+    timestamp = numeric_time(chapter.get(f"{field}_time"))
+    if timestamp is not None:
+        return timestamp
+    value = numeric_time(chapter.get(field))
+    time_base = time_base_seconds(chapter.get("time_base"))
+    if value is None or time_base is None:
+        return None
+    return value * time_base
+
+
+def compare_chapters(
+    source: Sequence[dict[str, Any]], target: Sequence[dict[str, Any]]
+) -> list[str]:
+    if len(source) != len(target):
+        return [f"Chapter count differs: {len(source)} -> {len(target)}"]
+    errors: list[str] = []
+    for position, (source_chapter, target_chapter) in enumerate(zip(source, target)):
+        if not isinstance(source_chapter, dict) or not isinstance(target_chapter, dict):
+            errors.append(f"Chapter {position} data is malformed")
+            continue
+        for field, label in (("start", "start time"), ("end", "end time")):
+            source_time = chapter_time(source_chapter, field)
+            target_time = chapter_time(target_chapter, field)
+            if source_time is not None and target_time is not None:
+                matches = math.isclose(
+                    source_time,
+                    target_time,
+                    rel_tol=0.0,
+                    abs_tol=TIMING_ROUNDING_TOLERANCE,
+                )
+            else:
+                matches = (
+                    source_chapter.get(f"{field}_time")
+                    == target_chapter.get(f"{field}_time")
+                    and source_chapter.get(field) == target_chapter.get(field)
+                    and source_chapter.get("time_base")
+                    == target_chapter.get("time_base")
+                )
+            if not matches:
+                source_value = (
+                    source_time if source_time is not None else source_chapter.get(field)
+                )
+                target_value = (
+                    target_time if target_time is not None else target_chapter.get(field)
+                )
+                errors.append(
+                    f"Chapter {position} {label} differs: "
+                    f"{source_value} -> {target_value}"
+                )
+        if (source_chapter.get("tags") or {}) != (target_chapter.get("tags") or {}):
+            errors.append(f"Chapter {position} metadata differs")
     return errors
 
 
@@ -1120,7 +1211,7 @@ def compare_video_probes(
     expected_dimensions: tuple[int, int] | None = None,
     require_square_pixels: bool = False,
     allowed_hevc_duration_delta: float | None = None,
-    remux_packet_proof: Sequence[PacketDigest] | None = None,
+    remux_packet_proof: Sequence[PacketDigest | None] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     source_streams = list(source_probe.get("streams", []))
@@ -1232,11 +1323,14 @@ def compare_video_probes(
                     continue
                 if (
                     field == "duration"
-                    and mode == "remux"
                     and remux_packet_proof is not None
                     and position < len(remux_packet_proof)
+                    and remux_packet_proof[position] is not None
+                    and (mode == "remux" or source_type != "video")
                     and proven_remux_duration_delta(
-                        source, target, remux_packet_proof[position]
+                        source,
+                        target,
+                        remux_packet_proof[position],
                     )
                     is not None
                 ):
@@ -1245,8 +1339,25 @@ def compare_video_probes(
                     f"Stream {position} {field} differs: {source_value} -> {target_value}"
                 )
 
-    source_duration = numeric_time(source_probe.get("format", {}).get("duration"))
-    target_duration = numeric_time(target_probe.get("format", {}).get("duration"))
+    source_format = source_probe.get("format", {})
+    target_format = target_probe.get("format", {})
+    source_start = numeric_time(source_format.get("start_time"))
+    target_start = numeric_time(target_format.get("start_time"))
+    if source_start is not None or target_start is not None:
+        if (
+            source_start is None
+            or target_start is None
+            or not math.isclose(
+                source_start,
+                target_start,
+                rel_tol=0.0,
+                abs_tol=TIMING_ROUNDING_TOLERANCE,
+            )
+        ):
+            errors.append(f"Format start_time differs: {source_start} -> {target_start}")
+
+    source_duration = numeric_time(source_format.get("duration"))
+    target_duration = numeric_time(target_format.get("duration"))
     if source_duration is not None:
         duration_matches = target_duration is not None and math.isclose(
             source_duration,
@@ -1271,8 +1382,10 @@ def compare_video_probes(
 
     source_chapters = source_probe.get("chapters", [])
     target_chapters = target_probe.get("chapters", [])
-    if len(source_chapters) != len(target_chapters):
-        errors.append(f"Chapter count differs: {len(source_chapters)} -> {len(target_chapters)}")
+    if isinstance(source_chapters, list) and isinstance(target_chapters, list):
+        errors.extend(compare_chapters(source_chapters, target_chapters))
+    elif source_chapters != target_chapters:
+        errors.append("Chapter data is malformed")
     return errors
 
 
@@ -1365,7 +1478,7 @@ def compare_metadata(
         source_probe, target_probe = probe(source), probe(target)
         if mode in {"hevc", "remux", "verify"}:
             allowed_hevc_duration_delta: float | None = None
-            remux_packet_proof: Sequence[PacketDigest] | None = None
+            remux_packet_proof: Sequence[PacketDigest | None] | None = None
             source_videos = video_streams(source_probe)
             target_videos = video_streams(target_probe)
             if (
@@ -1415,6 +1528,28 @@ def compare_metadata(
                 errors.extend(packet_errors)
                 if not packet_errors:
                     remux_packet_proof = source_packet_digests
+            elif mode == "hevc":
+                packet_spec = copied_stream_packet_spec(source_probe, target_probe)
+                if packet_spec is not None:
+                    copied_positions, source_indexes, target_indexes = packet_spec
+                    if copied_positions:
+                        source_packet_digests = remux_packet_digests(source, source_indexes)
+                        target_packet_digests = remux_packet_digests(target, target_indexes)
+                        packet_errors = compare_remux_packet_digests(
+                            source_packet_digests,
+                            target_packet_digests,
+                            stream_positions=copied_positions,
+                        )
+                        errors.extend(packet_errors)
+                        if not packet_errors:
+                            proof: list[PacketDigest | None] = [
+                                None for _ in source_probe.get("streams", [])
+                            ]
+                            for position, digest in zip(
+                                copied_positions, source_packet_digests
+                            ):
+                                proof[position] = digest
+                            remux_packet_proof = tuple(proof)
             errors.extend(
                 compare_video_probes(
                     source_probe,
