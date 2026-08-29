@@ -26,9 +26,9 @@ pipx install . --force
 | Validate GPS and filename | `media validate [FILE_OR_DIRECTORY]`                                   |
 | Edit metadata             | `media [FILE] [-g LAT,LON] [-d DATE] [-t TAG]... [-m append\|replace]` |
 | Copy metadata             | `media -c SOURCE TARGET` or `media metadatacopy SOURCE TARGET`         |
-| Remux without re-encoding | `media remux INPUT OUTPUT [--force]`                                   |
+| Remux without re-encoding | `media remux INPUT OUTPUT [-r\|--rotate 0\|-90\|90\|180] [--force]`  |
 | Convert video to HEVC     | `media hevc INPUT OUTPUT [-r source\|1080p] [--force]`                 |
-| Verify an output          | `media verify SOURCE OUTPUT [--mode auto\|hevc\|remux\|metadata]`      |
+| Verify an output          | `media verify SOURCE OUTPUT [--mode MODE] [--rotate -90\|90\|180]`     |
 
 Run `media --help` or `media COMMAND --help` for long-form editing commands and metadata options.
 
@@ -43,6 +43,8 @@ media -c source.mp4 target.mp4
 media validate
 media validate VID_20260509_215218.mp4
 media remux input.mp4 output.mp4
+media remux input.mp4 output.mp4 -r -90
+media remux input.mp4 output.mp4 -r 0
 media hevc input.mp4 output.mp4 -r 1080p
 ```
 
@@ -59,6 +61,8 @@ are allowed. Videos must also use faststart. The final summary lists the scan co
 - Videos preserve streams, chapters, timing, orientation, color signaling, capture metadata, and Xiaomi atoms.
 - Plain MP4-to-MP4 remuxes use FFmpeg's `qt-faststart` when available to relocate container metadata without rewriting
   packets.
+- Remux `--rotate` sets display rotation metadata without re-encoding. Positive degrees rotate counter-clockwise;
+  supported values are `0`, `-90`, `90`, and `180`.
 - HEVC uses the fixed x265 `slow`, CRF 20, 4:2:0 10-bit `hvc1` preset. Use `media remux` when HEVC input should keep its
   resolution; HEVC re-encoding is accepted only when `-r 1080p` actually downscales a larger video.
 - HEVC keeps the source resolution by default. `-r 1080p` (`--resolution 1080p`) uses high-quality Lanczos downscaling,

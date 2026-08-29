@@ -298,6 +298,15 @@ class ValidationTests(unittest.TestCase):
 
     def test_fixed_hevc_arguments_and_expected_dimensions(self) -> None:
         self.assertEqual(
+            MEDIA.remux_arguments(Path("input.mp4"), Path("output.mp4"), -90),
+            [
+                "-y", "-display_rotation:v:0", "-90", "-i", "input.mp4",
+                "-map", "0", "-map_metadata", "0", "-map_chapters", "0",
+                "-c", "copy", "-movflags", "+faststart+use_metadata_tags",
+                "output.mp4",
+            ],
+        )
+        self.assertEqual(
             MEDIA.remux_arguments(Path("input.mp4"), Path("output.mp4")),
             [
                 "-y", "-i", "input.mp4", "-map", "0", "-map_metadata", "0",
@@ -444,6 +453,118 @@ class ValidationTests(unittest.TestCase):
         errors = MEDIA.compare_video_probes(source, changed, "remux")
         self.assertTrue(any("time base differs" in error for error in errors))
         self.assertTrue(any("Duration differs" in error for error in errors))
+
+    def test_remux_rotation_verification_allows_only_display_matrix_change(self) -> None:
+        source = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "h264", "width": 64,
+                "height": 48, "time_base": "1/1000", "duration": "1.0",
+                "side_data_list": [{"side_data_type": "Content Light Level Metadata"}],
+            }],
+            "format": {"duration": "1.0"},
+            "chapters": [],
+        }
+        target = {
+            "streams": [{
+                **source["streams"][0],
+                "side_data_list": [
+                    {"side_data_type": "Content Light Level Metadata"},
+                    {
+                        "side_data_type": "Display Matrix",
+                        "displaymatrix": ""
+                        "\n00000000:            0       65536           0"
+                        "\n00000001:       -65536           0           0"
+                        "\n00000002:            0           0  1073741824\n",
+                        "rotation": -90,
+                    },
+                ],
+            }],
+            "format": {"duration": "1.0"},
+            "chapters": [],
+        }
+        self.assertEqual(
+            MEDIA.compare_video_probes(
+                source, target, "remux", expected_rotation=-90
+            ),
+            [],
+        )
+        target["streams"][0]["side_data_list"][1]["rotation"] = 90
+        self.assertTrue(any(
+            "Video rotation differs" in error
+            for error in MEDIA.compare_video_probes(
+                source, target, "remux", expected_rotation=-90
+            )
+        ))
+
+    def test_zero_rotation_verification_accepts_implicit_identity_matrix(self) -> None:
+        source = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "h264", "width": 64,
+                "height": 48, "time_base": "1/1000", "duration": "1.0",
+            }],
+            "format": {"duration": "1.0"},
+            "chapters": [],
+        }
+        self.assertEqual(
+            MEDIA.compare_video_probes(
+                source, source, "remux", expected_rotation=0
+            ),
+            [],
+        )
+
+    def test_nonzero_rotation_verification_requires_display_matrix(self) -> None:
+        source_stream = {
+            "codec_type": "video", "codec_name": "h264", "width": 64,
+            "height": 48, "time_base": "1/1000", "duration": "1.0",
+        }
+        target_stream = {**source_stream, "tags": {"rotate": "90"}}
+        source = {
+            "streams": [source_stream], "format": {"duration": "1.0"},
+            "chapters": [],
+        }
+        target = {
+            "streams": [target_stream], "format": {"duration": "1.0"},
+            "chapters": [],
+        }
+        self.assertIn(
+            "Video display matrix differs from the requested rotation",
+            MEDIA.compare_video_probes(
+                source, target, "remux", expected_rotation=90
+            ),
+        )
+
+    def test_rotation_verification_rejects_noncanonical_display_matrix(self) -> None:
+        stream = {
+            "codec_type": "video",
+            "side_data_list": [{
+                "side_data_type": "Display Matrix",
+                "displaymatrix": (
+                    "\n00000000:            0       65536           1"
+                    "\n00000001:       -65536           0           0"
+                    "\n00000002:            0           0  1073741824\n"
+                ),
+                "rotation": -90,
+            }],
+        }
+        with self.assertRaisesRegex(MEDIA.MediaError, "non-canonical"):
+            MEDIA.validate_display_matrix(stream)
+
+    def test_rotation_validation_allows_translated_pure_rotation(self) -> None:
+        stream = {
+            "codec_type": "video",
+            "width": 1920,
+            "height": 1080,
+            "side_data_list": [{
+                "side_data_type": "Display Matrix",
+                "displaymatrix": (
+                    "\n00000000:            0       65536           0"
+                    "\n00000001:       -65536           0           0"
+                    "\n00000002:     70778880           0  1073741824\n"
+                ),
+                "rotation": -90,
+            }],
+        }
+        MEDIA.validate_display_matrix(stream)
 
     def test_format_and_chapter_timing_are_verified(self) -> None:
         source = {
@@ -1436,6 +1557,18 @@ class ShortInterfaceTests(unittest.TestCase):
                 SHORT.build_parser().parse_args(["--missing-gps"])
 
     def test_hevc_cli_uses_fixed_quality_and_verify_has_modes(self) -> None:
+        remux = MEDIA.build_parser().parse_args([
+            "remux", "input.mp4", "output.mp4", "-r", "-90",
+        ])
+        self.assertEqual(remux.rotate, -90)
+        reset_rotation = MEDIA.build_parser().parse_args([
+            "remux", "input.mp4", "output.mp4", "-r", "0",
+        ])
+        self.assertEqual(reset_rotation.rotate, 0)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            MEDIA.build_parser().parse_args([
+                "remux", "input.mp4", "output.mp4", "--rotate", "45",
+            ])
         hevc = MEDIA.build_parser().parse_args(["hevc", "input.mp4", "output.mp4"])
         self.assertFalse(hasattr(hevc, "crf"))
         self.assertFalse(hasattr(hevc, "preset"))
@@ -1469,6 +1602,11 @@ class ShortInterfaceTests(unittest.TestCase):
             MEDIA.resolution_max_long_edge(verify.resolution, verify.maxlongedge),
             1920,
         )
+        rotated_verify = MEDIA.build_parser().parse_args([
+            "verify", "input.mp4", "output.mp4", "--mode", "remux",
+            "--rotate", "90",
+        ])
+        self.assertEqual(rotated_verify.rotate, 90)
 
 
 class BoxTests(unittest.TestCase):
@@ -1515,6 +1653,48 @@ class BoxTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is unavailable")
 class IntegrationTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_remux_sets_rotation_without_reencoding(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=1",
+                    "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-movflags", "+faststart", str(source),
+                ],
+                check=True,
+            )
+            tkhd = MEDIA.video_track_tkhd(source)
+            with source.open("r+b") as stream:
+                stream.seek(MEDIA.tkhd_matrix_offset(source, tkhd))
+                stream.write(struct.pack(
+                    ">9i", 0, 65536, 0, -65536, 0, 0, 48 * 65536, 0, 1 << 30
+                ))
+            MEDIA.transform(
+                source, output, mode="remux", overrides=MEDIA.Overrides(),
+                force=False, rotation=-90,
+            )
+            source_probe = MEDIA.probe(source)
+            output_probe = MEDIA.probe(output)
+            self.assertTrue(MEDIA.rotation_matches(
+                MEDIA.validated_stream_rotation(MEDIA.video_streams(output_probe)[0]),
+                -90,
+            ))
+            MEDIA.verify_files(
+                source, output, mode="remux", expected_rotation=-90
+            )
+            self.assertEqual(
+                MEDIA.remux_packet_digests(
+                    source, MEDIA.stream_indexes(source_probe)
+                ),
+                MEDIA.remux_packet_digests(
+                    output, MEDIA.stream_indexes(output_probe)
+                ),
+            )
+
     def test_already_faststart_remux_is_byte_identical(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
