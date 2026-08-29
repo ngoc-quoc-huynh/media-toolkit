@@ -27,7 +27,7 @@ pipx install . --force
 | Edit metadata             | `media [FILE] [-g LAT,LON] [-d YYYY-MM-DD] [-t TAG]... [-m append\|replace]` |
 | Copy metadata             | `media -c SOURCE TARGET` or `media metadatacopy SOURCE TARGET`               |
 | Remux without re-encoding | `media remux INPUT OUTPUT [--force]`                                         |
-| Convert video to HEVC     | `media hevc INPUT OUTPUT [--maxlongedge PIXELS] [--force]`                   |
+| Convert video to HEVC     | `media hevc INPUT OUTPUT [-r source\|1080p] [--force]`                       |
 | Verify an output          | `media verify SOURCE OUTPUT [--mode auto\|hevc\|remux\|metadata]`            |
 
 Run `media --help` or `media COMMAND --help` for long-form editing commands and metadata options.
@@ -40,7 +40,7 @@ media IMG_001.jpg -g "51.036703,12.109936" -d 2026-08-19 -t activities/boulderin
 media -g "51.036703,12.109936" -t context/friends
 media -c source.mp4 target.mp4
 media remux input.mp4 output.mp4
-media hevc input.mp4 output.mp4 --maxlongedge 1920
+media hevc input.mp4 output.mp4 -r 1080p
 ```
 
 Metadata changes without `FILE` apply to supported files directly in the current directory. This does not recurse into
@@ -52,7 +52,10 @@ subdirectories. Dates without a known time are stored at noon; MP4/MOV dates use
 - Videos preserve streams, chapters, timing, orientation, color signaling, capture metadata, and Xiaomi atoms.
 - Plain MP4-to-MP4 remuxes use FFmpeg's `qt-faststart` when available to relocate container metadata without rewriting
   packets.
-- HEVC uses the fixed x265 `slow`, CRF 20, 4:2:0 10-bit `hvc1` preset. Use `media remux` when the input is already HEVC.
+- HEVC uses the fixed x265 `slow`, CRF 20, 4:2:0 10-bit `hvc1` preset. Use `media remux` when HEVC input should keep its
+  resolution; HEVC re-encoding is accepted only when `-r 1080p` actually downscales a larger video.
+- HEVC keeps the source resolution by default. `-r 1080p` (`--resolution 1080p`) uses high-quality Lanczos downscaling,
+  preserves the aspect ratio, and never upscales; 16:9 4K becomes 1920x1080 and portrait video becomes 1080x1920.
 - HEVC refuses HDR/Dolby Vision, alpha, multiple video streams, malformed rotation, and lossy pixel-format reductions.
 - HEVC publishes only a verified output that is smaller than the source. CRF does not guarantee a reduction, so an
   equal-size or larger temporary output is deleted and reported as a failure.

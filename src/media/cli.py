@@ -1595,7 +1595,10 @@ def verify_files(
     source_path, target_path = require_file(source, "Source"), require_file(target, "Output")
     if media_kind(source_path) != media_kind(target_path):
         raise MediaError("Source and output must both be images or both be videos.")
-    resolved_mode = infer_verify_mode(source_path, target_path) if mode == "auto" else mode
+    if mode == "auto" and (max_long_edge is not None or expected_dimensions is not None):
+        resolved_mode = "hevc"
+    else:
+        resolved_mode = infer_verify_mode(source_path, target_path) if mode == "auto" else mode
     if resolved_mode == "metadata":
         resolved_mode = "copy"
     if max_long_edge is not None and resolved_mode != "hevc":
@@ -1765,7 +1768,9 @@ def ffmpeg_run(
         )
 
 
-def assert_hevc_supported(data: dict[str, Any]) -> None:
+def assert_hevc_supported(
+    data: dict[str, Any], *, max_long_edge: int | None = None
+) -> None:
     streams = video_streams(data)
     if not streams:
         raise MediaError("HEVC conversion requires a video stream.")
@@ -1790,8 +1795,14 @@ def assert_hevc_supported(data: dict[str, Any]) -> None:
         "dovi" in item or "mastering display" in item for item in side_types
     ):
         raise MediaError("The HEVC preset refuses HDR/Dolby Vision.")
-    if stream.get("codec_name") == "hevc":
-        raise MediaError("Input already uses HEVC; use `media remux INPUT OUTPUT`.")
+    if (
+        stream.get("codec_name") == "hevc"
+        and not hevc_downscale_requested(stream, max_long_edge)
+    ):
+        raise MediaError(
+            "Input already uses HEVC; use `-r 1080p` only to downscale a larger "
+            "video, or use `media remux INPUT OUTPUT`."
+        )
     pixel_format = str(stream.get("pix_fmt", ""))
     alpha_prefixes = ("abgr", "argb", "ayuv", "bgra", "gbrap", "rgba", "ya", "yuva")
     if pixel_format.startswith(alpha_prefixes) or pixel_format == "pal8":
@@ -1811,15 +1822,50 @@ def expected_hevc_dimensions(
         raise MediaError("Could not determine source video dimensions.")
     if max_long_edge is None:
         return width, height
-    ratio = sample_aspect_ratio(source_stream) or Fraction(1)
-    rotated = int(round(abs(stream_rotation(source_stream)))) % 180 == 90
-    display_width = Fraction(width) if rotated else Fraction(width) * ratio
-    display_height = Fraction(height) * ratio if rotated else Fraction(height)
+    display_width, display_height = hevc_display_dimensions(source_stream)
     scale = min(Fraction(1), Fraction(max_long_edge) / max(display_width, display_height))
     return tuple(
         max(2, math.floor(value * scale / 2) * 2)
         for value in (display_width, display_height)
     )
+
+
+def hevc_display_dimensions(source_stream: dict[str, Any]) -> tuple[Fraction, Fraction]:
+    width, height = effective_dimensions(source_stream)
+    if width <= 0 or height <= 0:
+        raise MediaError("Could not determine source video dimensions.")
+    ratio = sample_aspect_ratio(source_stream)
+    if source_stream.get("sample_aspect_ratio") is not None and ratio is None:
+        raise MediaError(
+            "Malformed video sample aspect ratio: "
+            f"{source_stream['sample_aspect_ratio']}"
+        )
+    ratio = ratio or Fraction(1)
+    rotated = int(round(abs(stream_rotation(source_stream)))) % 180 == 90
+    display_width = Fraction(width) if rotated else Fraction(width) * ratio
+    display_height = Fraction(height) * ratio if rotated else Fraction(height)
+    return display_width, display_height
+
+
+def hevc_downscale_requested(
+    source_stream: dict[str, Any], max_long_edge: int | None
+) -> bool:
+    if max_long_edge is None:
+        return False
+    display_width, display_height = hevc_display_dimensions(source_stream)
+    return max(display_width, display_height) > max_long_edge
+
+
+HEVC_RESOLUTIONS: dict[str, int | None] = {
+    "source": None,
+    "1080p": 1920,
+}
+
+
+def resolution_max_long_edge(resolution: str, max_long_edge: int | None) -> int | None:
+    if max_long_edge is not None:
+        return max_long_edge
+    return HEVC_RESOLUTIONS[resolution]
 
 
 def remux_arguments(source: Path, target: Path) -> list[str]:
@@ -1843,7 +1889,8 @@ def hevc_arguments(
     if max_long_edge is not None:
         scale = (
             f"scale=w='min({max_long_edge},iw)':h='min({max_long_edge},ih)':"
-            "force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1"
+            "force_original_aspect_ratio=decrease:force_divisible_by=2:"
+            "flags=lanczos+accurate_rnd:reset_sar=1"
         )
         arguments.extend(["-filter:v:0", scale])
     arguments.extend(["-movflags", "+faststart+use_metadata_tags", str(target)])
@@ -1923,13 +1970,13 @@ def transform(
                 arguments = remux_arguments(source, temporary)
             elif mode == "hevc":
                 source_probe = probe(source)
-                assert_hevc_supported(source_probe)
                 duration_seconds = numeric_time(source_probe.get("format", {}).get("duration"))
                 if max_long_edge is not None and max_long_edge < 2:
                     raise MediaError("--maxlongedge must be at least 2 pixels.")
                 source_stream = video_stream(source_probe)
                 assert source_stream is not None
                 expected_dimensions = expected_hevc_dimensions(source_stream, max_long_edge)
+                assert_hevc_supported(source_probe, max_long_edge=max_long_edge)
                 arguments = hevc_arguments(source, temporary, max_long_edge)
             else:
                 raise MediaError(f"Unknown transform mode: {mode}")
@@ -2185,8 +2232,8 @@ def build_parser() -> argparse.ArgumentParser:
     item = commands.add_parser("tagremove"); item.add_argument("file"); item.add_argument("tags", nargs="+")
     item = commands.add_parser("metadatacopy"); item.add_argument("source"); item.add_argument("target")
     item = commands.add_parser("remux"); item.add_argument("input"); item.add_argument("output"); item.add_argument("--force", action="store_true"); add_override_arguments(item)
-    item = commands.add_parser("hevc"); item.add_argument("input"); item.add_argument("output"); item.add_argument("--maxlongedge", type=int); item.add_argument("--force", action="store_true"); add_override_arguments(item)
-    item = commands.add_parser("verify"); item.add_argument("source"); item.add_argument("output"); item.add_argument("--mode", choices=("auto", "hevc", "remux", "metadata"), default="auto"); item.add_argument("--maxlongedge", type=int)
+    item = commands.add_parser("hevc"); item.add_argument("input"); item.add_argument("output"); hevc_size = item.add_mutually_exclusive_group(); hevc_size.add_argument("-r", "--resolution", choices=HEVC_RESOLUTIONS, default="source", help="output resolution limit (default: source)"); hevc_size.add_argument("--maxlongedge", type=int, help=argparse.SUPPRESS); item.add_argument("--force", action="store_true"); add_override_arguments(item)
+    item = commands.add_parser("verify"); item.add_argument("source"); item.add_argument("output"); item.add_argument("--mode", choices=("auto", "hevc", "remux", "metadata"), default="auto"); verify_size = item.add_mutually_exclusive_group(); verify_size.add_argument("-r", "--resolution", choices=HEVC_RESOLUTIONS, default="source", help="expected HEVC resolution limit (default: source)"); verify_size.add_argument("--maxlongedge", type=int, help=argparse.SUPPRESS)
     return parser
 
 
@@ -2208,8 +2255,8 @@ def command_main(argv: Sequence[str]) -> int:
     elif args.command == "tagremove": edit_file(args.file, Overrides(tagremove=args.tags))
     elif args.command == "metadatacopy": metadata_copy(args.source, args.target)
     elif args.command == "remux": transform(args.input, args.output, mode="remux", overrides=overrides_from_args(args), force=args.force)
-    elif args.command == "hevc": transform(args.input, args.output, mode="hevc", overrides=overrides_from_args(args), force=args.force, max_long_edge=args.maxlongedge)
-    elif args.command == "verify": verify_files(args.source, args.output, mode=args.mode, max_long_edge=args.maxlongedge)
+    elif args.command == "hevc": transform(args.input, args.output, mode="hevc", overrides=overrides_from_args(args), force=args.force, max_long_edge=resolution_max_long_edge(args.resolution, args.maxlongedge))
+    elif args.command == "verify": verify_files(args.source, args.output, mode=args.mode, max_long_edge=resolution_max_long_edge(args.resolution, args.maxlongedge))
     return 0
 
 

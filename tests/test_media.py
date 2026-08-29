@@ -139,13 +139,15 @@ class ValidationTests(unittest.TestCase):
             })
 
     def test_hevc_rejects_reencoding_and_higher_fidelity_pixel_formats(self) -> None:
+        hevc_data = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "hevc",
+                "pix_fmt": "yuv420p10le", "width": 3840, "height": 2160,
+            }],
+        }
         with self.assertRaisesRegex(MEDIA.MediaError, "already uses HEVC"):
-            MEDIA.assert_hevc_supported({
-                "streams": [{
-                    "codec_type": "video", "codec_name": "hevc",
-                    "pix_fmt": "yuv420p10le",
-                }],
-            })
+            MEDIA.assert_hevc_supported(hevc_data)
+        MEDIA.assert_hevc_supported(hevc_data, max_long_edge=1920)
         for pixel_format in ("yuv422p10le", "yuv444p", "yuv420p12le"):
             with self.subTest(pixel_format=pixel_format):
                 with self.assertRaisesRegex(MEDIA.MediaError, "could discard chroma or bit-depth"):
@@ -175,13 +177,40 @@ class ValidationTests(unittest.TestCase):
                 "yuv420p10le", "-tag:v:0", "hvc1", "-fps_mode:v:0",
                 "passthrough", "-enc_time_base:v:0", "demux", "-filter:v:0",
                 "scale=w='min(1920,iw)':h='min(1920,ih)':"
-                "force_original_aspect_ratio=decrease:force_divisible_by=2:reset_sar=1",
+                "force_original_aspect_ratio=decrease:force_divisible_by=2:"
+                "flags=lanczos+accurate_rnd:reset_sar=1",
                 "-movflags", "+faststart+use_metadata_tags", "output.mp4",
             ],
         )
         stream = {"width": 1920, "height": 1080}
         self.assertEqual(MEDIA.expected_hevc_dimensions(stream, None), (1920, 1080))
         self.assertEqual(MEDIA.expected_hevc_dimensions(stream, 1000), (1000, 562))
+        self.assertEqual(
+            MEDIA.expected_hevc_dimensions({"width": 3840, "height": 2160}, 1920),
+            (1920, 1080),
+        )
+        self.assertEqual(
+            MEDIA.expected_hevc_dimensions({"width": 2160, "height": 3840}, 1920),
+            (1080, 1920),
+        )
+        self.assertFalse(MEDIA.hevc_downscale_requested(stream, None))
+        self.assertFalse(MEDIA.hevc_downscale_requested(stream, 1920))
+        self.assertTrue(MEDIA.hevc_downscale_requested(
+            {"width": 3840, "height": 2160}, 1920
+        ))
+        self.assertTrue(MEDIA.hevc_downscale_requested(
+            {"width": 2160, "height": 3840}, 1920
+        ))
+        for sample_aspect_ratio in ("N/A", "0:1", "invalid"):
+            with self.subTest(sample_aspect_ratio=sample_aspect_ratio):
+                with self.assertRaisesRegex(
+                    MEDIA.MediaError, "Malformed video sample aspect ratio"
+                ):
+                    MEDIA.hevc_display_dimensions({
+                        "width": 3840,
+                        "height": 2160,
+                        "sample_aspect_ratio": sample_aspect_ratio,
+                    })
         anamorphic = {"width": 96, "height": 64, "sample_aspect_ratio": "2:1"}
         self.assertEqual(MEDIA.expected_hevc_dimensions(anamorphic, 96), (96, 32))
 
@@ -1020,16 +1049,36 @@ class ShortInterfaceTests(unittest.TestCase):
         hevc = MEDIA.build_parser().parse_args(["hevc", "input.mp4", "output.mp4"])
         self.assertFalse(hasattr(hevc, "crf"))
         self.assertFalse(hasattr(hevc, "preset"))
+        self.assertEqual(hevc.resolution, "source")
+        self.assertIsNone(MEDIA.resolution_max_long_edge(hevc.resolution, hevc.maxlongedge))
+        hevc_1080p = MEDIA.build_parser().parse_args([
+            "hevc", "input.mp4", "output.mp4", "-r", "1080p",
+        ])
+        self.assertEqual(
+            MEDIA.resolution_max_long_edge(
+                hevc_1080p.resolution, hevc_1080p.maxlongedge
+            ),
+            1920,
+        )
         with contextlib.redirect_stderr(io.StringIO()):
             with self.assertRaises(SystemExit):
                 MEDIA.build_parser().parse_args([
                     "hevc", "input.mp4", "output.mp4", "--crf", "22",
                 ])
+            with self.assertRaises(SystemExit):
+                MEDIA.build_parser().parse_args([
+                    "hevc", "input.mp4", "output.mp4", "--resolution", "1080p",
+                    "--maxlongedge", "1920",
+                ])
         verify = MEDIA.build_parser().parse_args([
             "verify", "input.mp4", "output.mp4", "--mode", "hevc",
-            "--maxlongedge", "1920",
+            "--resolution", "1080p",
         ])
-        self.assertEqual((verify.mode, verify.maxlongedge), ("hevc", 1920))
+        self.assertEqual(verify.mode, "hevc")
+        self.assertEqual(
+            MEDIA.resolution_max_long_edge(verify.resolution, verify.maxlongedge),
+            1920,
+        )
 
 
 class BoxTests(unittest.TestCase):
@@ -1227,6 +1276,36 @@ class IntegrationTests(unittest.TestCase):
                 [frame.timestamp for frame in output_frames],
                 [frame.timestamp for frame in source_frames],
             )
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_hevc_downscale_allows_hevc_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=5", "-t", "1",
+                    "-c:v", "libx265", "-preset", "fast", "-crf", "18",
+                    "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1", str(source),
+                ],
+                check=True,
+            )
+            pad_mp4(source)
+            MEDIA.transform(
+                source,
+                output,
+                mode="hevc",
+                overrides=MEDIA.Overrides(),
+                force=False,
+                max_long_edge=32,
+            )
+            output_stream = MEDIA.video_stream(MEDIA.probe(output))
+            self.assertIsNotNone(output_stream)
+            assert output_stream is not None
+            self.assertEqual(output_stream["codec_name"], "hevc")
+            self.assertEqual(MEDIA.effective_dimensions(output_stream), (32, 24))
+            MEDIA.verify_files(source, output, max_long_edge=32)
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_scaled_hevc_normalizes_anamorphic_video(self) -> None:
