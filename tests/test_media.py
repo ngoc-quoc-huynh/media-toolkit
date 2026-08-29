@@ -90,15 +90,34 @@ class ValidationTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(MEDIA.MediaError):
                 MEDIA.parse_gps(value)
 
-    def test_date_requires_a_real_iso_date(self) -> None:
+    def test_date_accepts_an_optional_time(self) -> None:
         self.assertEqual(MEDIA.parse_date("2026-08-19"), "2026-08-19")
-        for value in ("2026-02-30", "19-08-2026", "2026-8-1"):
+        self.assertEqual(
+            MEDIA.parse_date("2026-08-19 14:05"), "2026-08-19 14:05"
+        )
+        self.assertEqual(
+            MEDIA.exif_capture_date("2026-08-19"), "2026:08:19 12:00:00"
+        )
+        self.assertEqual(
+            MEDIA.exif_capture_date("2026-08-19 14:05"), "2026:08:19 14:05:00"
+        )
+        for value in (
+            "2026-02-30", "19-08-2026", "2026-8-1", "2026-08-19 24:00",
+            "2026-08-19 1:02", "2026-08-19T14:05", "2026-08-19 14:05:00",
+        ):
             with self.subTest(value=value), self.assertRaises(MEDIA.MediaError):
                 MEDIA.parse_date(value)
 
-    def test_video_noon_date_is_compared_in_utc(self) -> None:
-        self.assertTrue(MEDIA.is_noon_capture_date("2026:08:19 14:00:00+02:00", "2026-08-19", "video"))
-        self.assertFalse(MEDIA.is_noon_capture_date("2026:08:19 12:00:00+02:00", "2026-08-19", "video"))
+    def test_video_date_is_compared_in_utc(self) -> None:
+        self.assertTrue(MEDIA.is_expected_capture_date(
+            "2026:08:19 14:00:00+02:00", "2026-08-19", "video"
+        ))
+        self.assertFalse(MEDIA.is_expected_capture_date(
+            "2026:08:19 12:00:00+02:00", "2026-08-19", "video"
+        ))
+        self.assertTrue(MEDIA.is_expected_capture_date(
+            "2026:08:19 16:05:00+02:00", "2026-08-19 14:05", "video"
+        ))
 
     def test_tag_changes_are_ordered_and_deduplicated(self) -> None:
         overrides = MEDIA.Overrides(tagremove=["a"], tagadd=["b", "c", "c"])
@@ -1628,7 +1647,7 @@ class IntegrationTests(unittest.TestCase):
             )
             overrides = MEDIA.Overrides(
                 gps="51.036703,12.109936",
-                date="2026-08-19",
+                date="2026-08-19 14:05",
                 tagadd=["activities/bouldering", "events/test"],
             )
             MEDIA.edit_file(source, overrides)
@@ -1637,8 +1656,30 @@ class IntegrationTests(unittest.TestCase):
             metadata = MEDIA.exif_json(output)
             self.assertEqual(MEDIA.current_tags(metadata), overrides.tagadd)
             self.assertEqual(MEDIA.gps_value(metadata), (51.036703, 12.109936))
-            self.assertTrue(MEDIA.capture_date(metadata, "image").startswith("2026:08:19 12:00:00"))
+            self.assertTrue(
+                MEDIA.capture_date(metadata, "image").startswith("2026:08:19 14:05:00")
+            )
             self.assertEqual(MEDIA.camera_values(metadata), MEDIA.camera_values(MEDIA.exif_json(source)))
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_video_edit_accepts_an_explicit_capture_time(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            video = Path(temporary) / "source.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-f",
+                    "lavfi", "-i", "testsrc2=size=64x48:rate=1", "-t", "1", "-c:v",
+                    "libx264", "-pix_fmt", "yuv420p", str(video),
+                ],
+                check=True,
+            )
+            capture_time = "2026-08-19 14:05"
+            MEDIA.edit_file(video, MEDIA.Overrides(date=capture_time))
+            self.assertTrue(MEDIA.is_expected_capture_date(
+                MEDIA.capture_date(MEDIA.exif_json(video), "video"),
+                capture_time,
+                "video",
+            ))
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_xmp_only_image_edit_preserves_representations(self) -> None:
@@ -1832,7 +1873,7 @@ class XiaomiIntegrationTests(unittest.TestCase):
             metadata = MEDIA.exif_json(overridden)
             self.assertEqual(MEDIA.gps_value(metadata), (51.036703, 12.109936))
             self.assertTrue(
-                MEDIA.is_noon_capture_date(
+                MEDIA.is_expected_capture_date(
                     MEDIA.capture_date(metadata, "video"), "2026-08-20", "video"
                 )
             )

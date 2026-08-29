@@ -732,15 +732,23 @@ def parse_gps(value: str) -> tuple[str, str]:
 
 
 def parse_date(value: str) -> str:
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-        raise MediaError("Date must use YYYY-MM-DD.")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?", value):
+        raise MediaError("Date must use YYYY-MM-DD or YYYY-MM-DD HH:MM.")
     try:
-        parsed = dt.date.fromisoformat(value)
+        parsed = dt.datetime.fromisoformat(
+            value if " " in value else f"{value} 00:00"
+        )
     except ValueError as error:
         raise MediaError(f"Invalid date: {value}") from error
-    if parsed.isoformat() != value:
+    expected = parsed.isoformat(sep=" ", timespec="minutes")
+    if expected != (value if " " in value else f"{value} 00:00"):
         raise MediaError(f"Invalid date: {value}")
     return value
+
+
+def exif_capture_date(value: str) -> str:
+    date, separator, capture_time = parse_date(value).partition(" ")
+    return f"{date.replace('-', ':')} {capture_time if separator else '12:00'}:00"
 
 
 def validate_tags(values: Iterable[str]) -> list[str]:
@@ -827,8 +835,7 @@ def apply_overrides(path: Path, overrides: Overrides, *, direct_edit: bool) -> N
                 else:
                     command.append(f"-{group}={latitude}, {longitude}")
     if overrides.date is not None:
-        date = parse_date(overrides.date)
-        exif_date = f"{date.replace('-', ':')} 12:00:00"
+        exif_date = exif_capture_date(overrides.date)
         if kind == "image":
             date_tags = image_date_values(before) or {
                 "ExifIFD:DateTimeOriginal": "",
@@ -1031,8 +1038,8 @@ def capture_date(metadata: dict[str, Any], kind: str) -> str | None:
     return next((str(metadata[key]) for key in keys if key in metadata), None)
 
 
-def is_noon_capture_date(value: str | None, date: str, kind: str) -> bool:
-    expected = f"{parse_date(date).replace('-', ':')} 12:00:00"
+def is_expected_capture_date(value: str | None, date: str, kind: str) -> bool:
+    expected = exif_capture_date(date)
     if value is None or kind == "image":
         return value is not None and value.startswith(expected)
     match = re.fullmatch(
@@ -1049,7 +1056,9 @@ def is_noon_capture_date(value: str | None, date: str, kind: str) -> bool:
         parsed = parsed.replace(tzinfo=dt.timezone(sign * dt.timedelta(hours=hours, minutes=minutes)))
     else:
         parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    expected_utc = dt.datetime.combine(dt.date.fromisoformat(date), dt.time(12), dt.timezone.utc)
+    expected_utc = dt.datetime.strptime(expected, "%Y:%m:%d %H:%M:%S").replace(
+        tzinfo=dt.timezone.utc
+    )
     return parsed.astimezone(dt.timezone.utc) == expected_utc
 
 
@@ -1730,8 +1739,8 @@ def compare_metadata(
 
     actual_date = capture_date(target_meta, kind)
     if overrides.date is not None:
-        expected_date = f"{parse_date(overrides.date).replace('-', ':')} 12:00:00"
-        if not is_noon_capture_date(actual_date, overrides.date, kind):
+        expected_date = exif_capture_date(overrides.date)
+        if not is_expected_capture_date(actual_date, overrides.date, kind):
             errors.append(f"Capture date differs: expected {expected_date}, got {actual_date}")
         if kind == "image":
             expected_date_tags = frozenset(image_date_values(source_meta)) or frozenset({
@@ -2539,7 +2548,9 @@ def missing_gps(directory_value: str | Path) -> None:
 
 def add_override_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--gps")
-    parser.add_argument("--date")
+    parser.add_argument(
+        "--date", metavar="DATE", help="capture date/time (YYYY-MM-DD [HH:MM])"
+    )
     parser.add_argument(
         "-t", "--tag", "--tags", "--tagadd",
         dest="tagadd", action="append", default=[], metavar="TAG",
@@ -2564,7 +2575,7 @@ def build_parser() -> argparse.ArgumentParser:
     item = commands.add_parser("missinggps"); item.add_argument("directory", nargs="?", default=".")
     item = commands.add_parser("edit"); item.add_argument("file"); add_override_arguments(item)
     item = commands.add_parser("gpsset"); item.add_argument("file"); item.add_argument("coordinates")
-    item = commands.add_parser("dateset"); item.add_argument("file"); item.add_argument("capturedate")
+    item = commands.add_parser("dateset"); item.add_argument("file"); item.add_argument("capturedate", metavar="DATE", help="capture date/time (YYYY-MM-DD [HH:MM])")
     item = commands.add_parser("tagadd"); item.add_argument("file"); item.add_argument("tags", nargs="+")
     item = commands.add_parser("tagremove"); item.add_argument("file"); item.add_argument("tags", nargs="+")
     item = commands.add_parser("metadatacopy"); item.add_argument("source"); item.add_argument("target")
