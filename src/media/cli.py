@@ -84,6 +84,7 @@ HEVC_COLOR_VALUES = {
 HEVC_CRF = 20
 HEVC_PRESET = "slow"
 HEVC_PIXEL_FORMAT = "yuv420p10le"
+REMUX_ROTATIONS = (0, -90, 90, 180)
 HEVC_SOURCE_PIXEL_FORMATS = frozenset({
     "gray", "gray9be", "gray9le", "gray10be", "gray10le",
     "nv12", "nv21", "p010be", "p010le",
@@ -1017,6 +1018,181 @@ def stream_rotation(stream: dict[str, Any]) -> float:
         return 0.0
 
 
+def validated_stream_rotation(stream: dict[str, Any]) -> float:
+    values = [
+        item["rotation"]
+        for item in stream.get("side_data_list", [])
+        if "rotation" in item
+    ]
+    if "rotate" in stream.get("tags", {}):
+        values.append(stream["tags"]["rotate"])
+    if not values:
+        return 0.0
+    try:
+        rotations = [float(value) for value in values]
+    except (TypeError, ValueError) as error:
+        raise MediaError("Malformed video rotation metadata.") from error
+    if any(
+        not math.isfinite(rotation)
+        or not math.isclose(rotation % 90, 0, abs_tol=1e-6)
+        for rotation in rotations
+    ):
+        raise MediaError("Malformed or non-right-angle video rotation metadata.")
+    if any(
+        not math.isclose((rotation - rotations[0]) % 360, 0, abs_tol=1e-6)
+        for rotation in rotations[1:]
+    ):
+        raise MediaError("Conflicting video rotation metadata.")
+    return rotations[0]
+
+
+def rotation_matches(actual: float, expected: int) -> bool:
+    return math.isclose((actual - expected) % 360, 0, abs_tol=1e-6)
+
+
+def canonical_display_matrix(rotation: int) -> tuple[int, ...]:
+    normalized = rotation % 360
+    values = {
+        0: (65536, 0, 0, 0, 65536, 0, 0, 0, 1073741824),
+        90: (0, -65536, 0, 65536, 0, 0, 0, 0, 1073741824),
+        180: (-65536, 0, 0, 0, -65536, 0, 0, 0, 1073741824),
+        270: (0, 65536, 0, -65536, 0, 0, 0, 0, 1073741824),
+    }
+    try:
+        return values[normalized]
+    except KeyError as error:
+        raise MediaError(f"Unsupported display rotation: {rotation}") from error
+
+
+def display_matrix_variants(
+    rotation: int, stream: dict[str, Any]
+) -> frozenset[tuple[int, ...]]:
+    canonical = canonical_display_matrix(rotation)
+    variants = {canonical}
+    try:
+        width = int(stream.get("width") or 0)
+        height = int(stream.get("height") or 0)
+    except (TypeError, ValueError):
+        return frozenset(variants)
+    if width <= 0 or height <= 0:
+        return frozenset(variants)
+
+    translated = list(canonical)
+    scale = 1 << 16
+    normalized = rotation % 360
+    if normalized == 90:
+        translated[7] = width * scale
+    elif normalized == 180:
+        translated[6] = width * scale
+        translated[7] = height * scale
+    elif normalized == 270:
+        translated[6] = height * scale
+    variants.add(tuple(translated))
+    return frozenset(variants)
+
+
+def display_matrix_values(stream: dict[str, Any]) -> tuple[int, ...] | None:
+    matrices: list[tuple[int, ...]] = []
+    for side_data in stream.get("side_data_list", []):
+        if str(side_data.get("side_data_type", "")).lower() != "display matrix":
+            continue
+        value = side_data.get("displaymatrix")
+        if not isinstance(value, str):
+            raise MediaError("Malformed video display matrix metadata.")
+        matrix: list[int] = []
+        for line in value.splitlines():
+            _, separator, row = line.partition(":")
+            if not separator:
+                continue
+            numbers = re.findall(r"-?\d+", row)
+            if len(numbers) != 3:
+                raise MediaError("Malformed video display matrix metadata.")
+            matrix.extend(int(number) for number in numbers)
+        if len(matrix) != 9:
+            raise MediaError("Malformed video display matrix metadata.")
+        matrices.append(tuple(matrix))
+    if len(matrices) > 1:
+        raise MediaError("Multiple video display matrices are not supported.")
+    return matrices[0] if matrices else None
+
+
+def validate_display_matrix(stream: dict[str, Any]) -> None:
+    matrix = display_matrix_values(stream)
+    if matrix is None:
+        return
+    rotation = validated_stream_rotation(stream)
+    # QuickTime stores affine translation in elements 6 and 7. FFmpeg's
+    # pure-rotation option intentionally resets those terms to zero, while
+    # some phone encoders use the equivalent frame-bound translation.
+    if matrix not in display_matrix_variants(round(rotation), stream):
+        raise MediaError(
+            "Unsupported non-canonical video display matrix; refusing rotation."
+        )
+
+
+def video_track_tkhd(path: Path) -> Box:
+    layout = mp4_layout(path)
+    candidates: list[Box] = []
+    for track in direct_boxes(layout, "trak"):
+        track_children = read_boxes(path, track.payload_offset, track.end)
+        tkhd = [box for box in track_children if box.kind == "tkhd"]
+        mdia = [box for box in track_children if box.kind == "mdia"]
+        if len(tkhd) != 1 or len(mdia) != 1:
+            continue
+        media_children = read_boxes(path, mdia[0].payload_offset, mdia[0].end)
+        handlers = [box for box in media_children if box.kind == "hdlr"]
+        if len(handlers) != 1:
+            continue
+        with path.open("rb") as stream:
+            stream.seek(handlers[0].payload_offset + 8)
+            handler_type = stream.read(4)
+        if handler_type == b"vide":
+            candidates.append(tkhd[0])
+    if len(candidates) != 1:
+        raise MediaError(
+            "Rotation requires exactly one identifiable video track in the MP4."
+        )
+    return candidates[0]
+
+
+def tkhd_matrix_offset(path: Path, tkhd: Box) -> int:
+    with path.open("rb") as stream:
+        stream.seek(tkhd.payload_offset)
+        version_flags = stream.read(4)
+    if len(version_flags) != 4:
+        raise MediaError("Malformed video track header.")
+    version = version_flags[0]
+    if version == 0:
+        offset = tkhd.payload_offset + 40
+    elif version == 1:
+        offset = tkhd.payload_offset + 52
+    else:
+        raise MediaError(f"Unsupported video track header version: {version}")
+    if offset + 9 * 4 > tkhd.end:
+        raise MediaError("Malformed video track display matrix.")
+    return offset
+
+
+def set_display_rotation_matrix(path: Path, rotation: int) -> None:
+    validate_remux_rotation(rotation)
+    tkhd = video_track_tkhd(path)
+    offset = tkhd_matrix_offset(path, tkhd)
+    matrix = struct.pack(">9i", *canonical_display_matrix(rotation))
+    with path.open("r+b") as stream:
+        stream.seek(offset)
+        stream.write(matrix)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def non_display_side_data(stream: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        item
+        for item in stream.get("side_data_list", [])
+        if str(item.get("side_data_type", "")).lower() != "display matrix"
+    ]
+
+
 def video_stream(data: dict[str, Any]) -> dict[str, Any] | None:
     return next(iter(video_streams(data)), None)
 
@@ -1498,6 +1674,7 @@ def compare_video_probes(
     allowed_hevc_duration_delta: float | None = None,
     hevc_duration_proof: HevcDurationProof | None = None,
     remux_packet_proof: Sequence[PacketDigest | None] | None = None,
+    expected_rotation: int | None = None,
 ) -> list[str]:
     errors: list[str] = []
     source_streams = list(source_probe.get("streams", []))
@@ -1548,7 +1725,17 @@ def compare_video_probes(
                     )
             source_dimensions = effective_dimensions(source)
             target_dimensions = effective_dimensions(target)
-            dimensions = expected_dimensions if mode == "hevc" else source_dimensions
+            if mode == "hevc":
+                dimensions = expected_dimensions
+            elif expected_rotation is not None:
+                width = int(source.get("width") or 0)
+                height = int(source.get("height") or 0)
+                dimensions = (
+                    (height, width) if abs(expected_rotation) % 180 == 90
+                    else (width, height)
+                )
+            else:
+                dimensions = source_dimensions
             if mode in {"hevc", "remux"} and dimensions != target_dimensions:
                 errors.append(
                     f"Video dimensions differ: expected {dimensions}, got {target_dimensions}"
@@ -1582,11 +1769,35 @@ def compare_video_probes(
                 f"{source.get('time_base')} -> {target.get('time_base')}"
             )
         if copied_stream:
-            for field in (
-                "extradata_size", "extradata_hash", "disposition", "side_data_list"
-            ):
+            for field in ("extradata_size", "extradata_hash", "disposition"):
                 if source.get(field) != target.get(field):
                     errors.append(f"Stream {position} {field} differs")
+            if expected_rotation is not None and source_type == "video":
+                if non_display_side_data(source) != non_display_side_data(target):
+                    errors.append(f"Stream {position} non-display side data differs")
+                try:
+                    validate_display_matrix(source)
+                    target_matrix = display_matrix_values(target)
+                    if (
+                        target_matrix != canonical_display_matrix(expected_rotation)
+                        and not (
+                            target_matrix is None and expected_rotation % 360 == 0
+                        )
+                    ):
+                        errors.append(
+                            "Video display matrix differs from the requested rotation"
+                        )
+                    actual_rotation = validated_stream_rotation(target)
+                except MediaError as error:
+                    errors.append(str(error))
+                else:
+                    if not rotation_matches(actual_rotation, expected_rotation):
+                        errors.append(
+                            "Video rotation differs: expected "
+                            f"{expected_rotation}, got {actual_rotation:g}"
+                        )
+            elif source.get("side_data_list") != target.get("side_data_list"):
+                errors.append(f"Stream {position} side_data_list differs")
         for field in ("start_time", "duration"):
             source_value = numeric_time(source.get(field))
             target_value = numeric_time(target.get(field))
@@ -1708,6 +1919,7 @@ def compare_metadata(
     mode: str,
     expected_dimensions: tuple[int, int] | None = None,
     require_square_pixels: bool = False,
+    expected_rotation: int | None = None,
 ) -> list[str]:
     errors: list[str] = []
     kind = media_kind(source)
@@ -1885,6 +2097,7 @@ def compare_metadata(
                     allowed_hevc_duration_delta=allowed_hevc_duration_delta,
                     hevc_duration_proof=hevc_duration_proof,
                     remux_packet_proof=remux_packet_proof,
+                    expected_rotation=expected_rotation,
                 )
             )
         if mode in {"hevc", "remux"} and mp4_layout(target).faststart is not True:
@@ -1917,7 +2130,9 @@ def verify_files(
     mode: str = "auto",
     expected_dimensions: tuple[int, int] | None = None,
     max_long_edge: int | None = None,
+    expected_rotation: int | None = None,
 ) -> None:
+    validate_remux_rotation(expected_rotation)
     source_path, target_path = require_file(source, "Source"), require_file(target, "Output")
     if media_kind(source_path) != media_kind(target_path):
         raise MediaError("Source and output must both be images or both be videos.")
@@ -1927,6 +2142,8 @@ def verify_files(
         resolved_mode = infer_verify_mode(source_path, target_path) if mode == "auto" else mode
     if resolved_mode == "metadata":
         resolved_mode = "copy"
+    if expected_rotation is not None and resolved_mode != "remux":
+        raise MediaError("--rotate is only supported by remux verification.")
     if max_long_edge is not None and resolved_mode != "hevc":
         raise MediaError("--maxlongedge is only valid for HEVC verification.")
     if max_long_edge is not None and max_long_edge < 2:
@@ -1943,6 +2160,7 @@ def verify_files(
         resolved_mode,
         expected_dimensions=expected_dimensions,
         require_square_pixels=resolved_mode == "hevc" and max_long_edge is not None,
+        expected_rotation=expected_rotation,
     )
     if errors:
         raise MediaError("Verification failed:\n  - " + "\n  - ".join(errors))
@@ -2103,19 +2321,7 @@ def assert_hevc_supported(
     if len(streams) != 1:
         raise MediaError("The HEVC preset requires exactly one video stream.")
     stream = streams[0]
-    rotation_values = [
-        item["rotation"] for item in stream.get("side_data_list", []) if "rotation" in item
-    ]
-    if "rotate" in stream.get("tags", {}):
-        rotation_values.append(stream["tags"]["rotate"])
-    try:
-        rotation = float(rotation_values[0]) if rotation_values else 0.0
-    except (TypeError, ValueError) as error:
-        raise MediaError("Malformed video rotation metadata.") from error
-    if not math.isfinite(rotation):
-        raise MediaError("Malformed video rotation metadata.")
-    if not math.isclose(rotation % 90, 0, abs_tol=1e-6):
-        raise MediaError(f"Unsupported non-right-angle rotation: {rotation}")
+    validated_stream_rotation(stream)
     side_types = {str(item.get("side_data_type", "")).lower() for item in stream.get("side_data_list", [])}
     if stream.get("color_transfer") in {"arib-std-b67", "smpte2084"} or any(
         "dovi" in item or "mastering display" in item for item in side_types
@@ -2194,12 +2400,25 @@ def resolution_max_long_edge(resolution: str, max_long_edge: int | None) -> int 
     return HEVC_RESOLUTIONS[resolution]
 
 
-def remux_arguments(source: Path, target: Path) -> list[str]:
-    return [
-        "-y", "-i", str(source), "-map", "0", "-map_metadata", "0",
+def validate_remux_rotation(rotation: int | None) -> None:
+    if rotation is not None and rotation not in REMUX_ROTATIONS:
+        allowed = ", ".join(str(value) for value in REMUX_ROTATIONS)
+        raise MediaError(f"--rotate must be one of: {allowed}")
+
+
+def remux_arguments(
+    source: Path, target: Path, rotation: int | None = None
+) -> list[str]:
+    validate_remux_rotation(rotation)
+    arguments = ["-y"]
+    if rotation is not None:
+        arguments.extend(["-display_rotation:v:0", str(rotation)])
+    arguments.extend([
+        "-i", str(source), "-map", "0", "-map_metadata", "0",
         "-map_chapters", "0", "-c", "copy", "-movflags",
         "+faststart+use_metadata_tags", str(target),
-    ]
+    ])
+    return arguments
 
 
 def hevc_color_filter(source_stream: dict[str, Any]) -> str | None:
@@ -2276,6 +2495,7 @@ def transform(
     overrides: Overrides,
     force: bool,
     max_long_edge: int | None = None,
+    rotation: int | None = None,
 ) -> None:
     source = require_file(source_value, "Source")
     source_kind = media_kind(source)
@@ -2285,15 +2505,33 @@ def transform(
     if media_kind(output) != source_kind:
         raise MediaError("Input and output must both be images or both be videos.")
     validate_overrides(overrides)
+    validate_remux_rotation(rotation)
+    if rotation is not None and mode != "remux":
+        raise MediaError("--rotate is only supported by remux.")
+    if rotation is not None:
+        source_videos = video_streams(probe(source))
+        if len(source_videos) != 1:
+            raise MediaError("--rotate requires exactly one video stream.")
+        validated_stream_rotation(source_videos[0])
+        validate_display_matrix(source_videos[0])
     temporary = temporary_output(output)
     baseline: AtomBaseline | None = None
     expected_dimensions: tuple[int, int] | None = None
     try:
         layout = mp4_layout(source) if source.suffix.lower() in VIDEO_EXTENSIONS else None
         xiaomi = bool(layout and detects_xiaomi(source, layout))
+        rotation_only = (
+            mode == "remux"
+            and rotation is not None
+            and not overrides.requested
+            and layout is not None
+            and layout.faststart is True
+            and source.suffix.lower() == output.suffix.lower()
+        )
         skip = (
             mode == "remux" and layout is not None and layout.faststart is True
             and source.suffix.lower() == output.suffix.lower() and not overrides.requested
+            and rotation is None
         )
         qt_faststart = shutil.which("qt-faststart")
         relocate_faststart = (
@@ -2303,9 +2541,15 @@ def transform(
             and source.suffix.lower() == ".mp4"
             and output.suffix.lower() == ".mp4"
             and not overrides.requested
+            and rotation is None
             and qt_faststart is not None
         )
-        if skip:
+        if rotation_only:
+            shutil.copyfile(source, temporary)
+            assert rotation is not None
+            set_display_rotation_matrix(temporary, rotation)
+            print("Rotation metadata updated without re-encoding.")
+        elif skip:
             print("Remux skipped: source is already faststart.")
             shutil.copyfile(source, temporary)
         elif relocate_faststart:
@@ -2319,7 +2563,7 @@ def transform(
                 require_tool("mp4edit")
             duration_seconds: float | None = None
             if mode == "remux":
-                arguments = remux_arguments(source, temporary)
+                arguments = remux_arguments(source, temporary, rotation)
             elif mode == "hevc":
                 source_probe = probe(source)
                 duration_seconds = numeric_time(source_probe.get("format", {}).get("duration"))
@@ -2357,6 +2601,7 @@ def transform(
             mode=mode,
             expected_dimensions=expected_dimensions,
             max_long_edge=max_long_edge,
+            expected_rotation=rotation,
         )
         source_size, output_size = source.stat().st_size, temporary.stat().st_size
         if mode == "hevc" and output_size >= source_size:
@@ -2646,9 +2891,9 @@ def build_parser() -> argparse.ArgumentParser:
     item = commands.add_parser("tagadd"); item.add_argument("file"); item.add_argument("tags", nargs="+")
     item = commands.add_parser("tagremove"); item.add_argument("file"); item.add_argument("tags", nargs="+")
     item = commands.add_parser("metadatacopy"); item.add_argument("source"); item.add_argument("target")
-    item = commands.add_parser("remux"); item.add_argument("input"); item.add_argument("output"); item.add_argument("--force", action="store_true"); add_override_arguments(item)
+    item = commands.add_parser("remux"); item.add_argument("input"); item.add_argument("output"); item.add_argument("-r", "--rotate", type=int, choices=REMUX_ROTATIONS, metavar="DEGREES", help="set display rotation without re-encoding (positive is counter-clockwise)"); item.add_argument("--force", action="store_true"); add_override_arguments(item)
     item = commands.add_parser("hevc"); item.add_argument("input"); item.add_argument("output"); hevc_size = item.add_mutually_exclusive_group(); hevc_size.add_argument("-r", "--resolution", choices=HEVC_RESOLUTIONS, default="source", help="output resolution limit (default: source)"); hevc_size.add_argument("--maxlongedge", type=int, help=argparse.SUPPRESS); item.add_argument("--force", action="store_true"); add_override_arguments(item)
-    item = commands.add_parser("verify"); item.add_argument("source"); item.add_argument("output"); item.add_argument("--mode", choices=("auto", "hevc", "remux", "metadata"), default="auto"); verify_size = item.add_mutually_exclusive_group(); verify_size.add_argument("-r", "--resolution", choices=HEVC_RESOLUTIONS, default="source", help="expected HEVC resolution limit (default: source)"); verify_size.add_argument("--maxlongedge", type=int, help=argparse.SUPPRESS)
+    item = commands.add_parser("verify"); item.add_argument("source"); item.add_argument("output"); item.add_argument("--mode", choices=("auto", "hevc", "remux", "metadata"), default="auto"); item.add_argument("--rotate", type=int, choices=REMUX_ROTATIONS, metavar="DEGREES", help="expected remux display rotation"); verify_size = item.add_mutually_exclusive_group(); verify_size.add_argument("-r", "--resolution", choices=HEVC_RESOLUTIONS, default="source", help="expected HEVC resolution limit (default: source)"); verify_size.add_argument("--maxlongedge", type=int, help=argparse.SUPPRESS)
     return parser
 
 
@@ -2669,9 +2914,9 @@ def command_main(argv: Sequence[str]) -> int:
     elif args.command == "tagadd": edit_file(args.file, Overrides(tagadd=args.tags))
     elif args.command == "tagremove": edit_file(args.file, Overrides(tagremove=args.tags))
     elif args.command == "metadatacopy": metadata_copy(args.source, args.target)
-    elif args.command == "remux": transform(args.input, args.output, mode="remux", overrides=overrides_from_args(args), force=args.force)
+    elif args.command == "remux": transform(args.input, args.output, mode="remux", overrides=overrides_from_args(args), force=args.force, rotation=args.rotate)
     elif args.command == "hevc": transform(args.input, args.output, mode="hevc", overrides=overrides_from_args(args), force=args.force, max_long_edge=resolution_max_long_edge(args.resolution, args.maxlongedge))
-    elif args.command == "verify": verify_files(args.source, args.output, mode=args.mode, max_long_edge=resolution_max_long_edge(args.resolution, args.maxlongedge))
+    elif args.command == "verify": verify_files(args.source, args.output, mode=args.mode, max_long_edge=resolution_max_long_edge(args.resolution, args.maxlongedge), expected_rotation=args.rotate)
     return 0
 
 
