@@ -938,6 +938,50 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), output.read_bytes())
 
     @unittest.skipUnless(
+        shutil.which("qt-faststart") and shutil.which("exiftool"),
+        "qt-faststart or ExifTool is unavailable",
+    )
+    def test_non_faststart_mp4_remux_relocates_container_without_packet_rewrite(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-f", "lavfi", "-i", "testsrc2=size=64x48:rate=5",
+                    "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    str(source),
+                ],
+                check=True,
+            )
+            self.assertFalse(MEDIA.mp4_layout(source).faststart)
+
+            with mock.patch.object(
+                MEDIA, "ffmpeg_run", side_effect=AssertionError("unexpected remux")
+            ):
+                MEDIA.transform(
+                    source,
+                    output,
+                    mode="remux",
+                    overrides=MEDIA.Overrides(),
+                    force=False,
+                )
+
+            self.assertTrue(MEDIA.mp4_layout(output).faststart)
+            source_probe = MEDIA.probe(source)
+            output_probe = MEDIA.probe(output)
+            self.assertEqual(
+                MEDIA.remux_packet_digests(
+                    source, MEDIA.stream_indexes(source_probe)
+                ),
+                MEDIA.remux_packet_digests(
+                    output, MEDIA.stream_indexes(output_probe)
+                ),
+            )
+
+    @unittest.skipUnless(
         shutil.which("exiftool") and shutil.which("mp4extract") and shutil.which("mp4edit"),
         "ExifTool or Bento4 is unavailable",
     )

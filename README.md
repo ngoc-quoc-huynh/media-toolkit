@@ -50,6 +50,8 @@ subdirectories. Dates without a known time are stored at noon; MP4/MOV dates use
 
 - Images preserve EXIF, XMP, IPTC, ICC, GPS, dates, camera data, and archive tags.
 - Videos preserve streams, chapters, timing, orientation, color signaling, capture metadata, and Xiaomi atoms.
+- Plain MP4-to-MP4 remuxes use FFmpeg's `qt-faststart` when available to relocate container metadata without rewriting
+  packets.
 - HEVC uses the fixed x265 `slow`, CRF 20, 4:2:0 10-bit `hvc1` preset. Use `media remux` when the input is already HEVC.
 - HEVC refuses HDR/Dolby Vision, alpha, multiple video streams, malformed rotation, and lossy pixel-format reductions.
 - HEVC publishes only a verified output that is smaller than the source. CRF does not guarantee a reduction, so an
