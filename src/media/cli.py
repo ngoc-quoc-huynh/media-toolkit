@@ -1761,9 +1761,24 @@ def transform(
             mode == "remux" and layout is not None and layout.faststart is True
             and source.suffix.lower() == output.suffix.lower() and not overrides.requested
         )
+        qt_faststart = shutil.which("qt-faststart")
+        relocate_faststart = (
+            mode == "remux"
+            and layout is not None
+            and layout.faststart is False
+            and source.suffix.lower() == ".mp4"
+            and output.suffix.lower() == ".mp4"
+            and not overrides.requested
+            and qt_faststart is not None
+        )
         if skip:
             print("Remux skipped: source is already faststart.")
             shutil.copyfile(source, temporary)
+        elif relocate_faststart:
+            assert qt_faststart is not None
+            run([qt_faststart, str(source), str(temporary)])
+            probe(temporary)
+            print("Faststart relocation complete.")
         else:
             if xiaomi:
                 require_tool("mp4extract")
