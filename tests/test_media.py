@@ -258,6 +258,162 @@ class ValidationTests(unittest.TestCase):
         self.assertTrue(any("time base differs" in error for error in errors))
         self.assertTrue(any("Duration differs" in error for error in errors))
 
+    def test_format_and_chapter_timing_are_verified(self) -> None:
+        source = {
+            "streams": [],
+            "format": {"start_time": "0.0", "duration": "10.0"},
+            "chapters": [{
+                "time_base": "1/1000",
+                "start": 1000,
+                "start_time": "1.0",
+                "end": 2500,
+                "end_time": "2.5",
+                "tags": {"title": "Intro"},
+            }],
+        }
+        target = {
+            "streams": [],
+            "format": {"start_time": "0.0", "duration": "10.0"},
+            "chapters": [{
+                "time_base": "1/1000",
+                "start": 1000,
+                "start_time": "1.0",
+                "end": 2500,
+                "end_time": "2.5",
+                "tags": {"title": "Intro"},
+            }],
+        }
+        self.assertEqual(MEDIA.compare_video_probes(source, target, "remux"), [])
+
+        target["format"]["start_time"] = "0.01"
+        self.assertTrue(any(
+            "Format start_time differs" in error
+            for error in MEDIA.compare_video_probes(source, target, "remux")
+        ))
+
+        target["format"]["start_time"] = "0.0"
+        target["chapters"][0]["start_time"] = "1.1"
+        self.assertTrue(any(
+            "Chapter 0 start time differs" in error
+            for error in MEDIA.compare_video_probes(source, target, "remux")
+        ))
+
+        target["chapters"][0]["start_time"] = "1.0"
+        target["chapters"][0]["tags"] = {"title": "Changed"}
+        self.assertTrue(any(
+            "Chapter 0 metadata differs" in error
+            for error in MEDIA.compare_video_probes(source, target, "remux")
+        ))
+
+    def test_copied_stream_packet_spec_excludes_video(self) -> None:
+        source = {
+            "streams": [
+                {"index": 0, "codec_type": "video"},
+                {"index": 1, "codec_type": "audio"},
+                {"index": 2, "codec_type": "subtitle"},
+            ],
+        }
+        target = {
+            "streams": [
+                {"index": 0, "codec_type": "video"},
+                {"index": 1, "codec_type": "audio"},
+                {"index": 2, "codec_type": "subtitle"},
+            ],
+        }
+        self.assertEqual(
+            MEDIA.copied_stream_packet_spec(source, target),
+            ((1, 2), (1, 2), (1, 2)),
+        )
+        target["streams"][1]["codec_type"] = "data"
+        self.assertIsNone(MEDIA.copied_stream_packet_spec(source, target))
+
+    def test_hevc_verification_proves_copied_stream_packets(self) -> None:
+        source_probe = {
+            "streams": [
+                {
+                    "index": 0, "codec_type": "video", "codec_name": "h264",
+                    "width": 64, "height": 48, "time_base": "1/1000",
+                    "start_time": "0", "duration": "1",
+                },
+                {
+                    "index": 1, "codec_type": "audio", "codec_name": "aac",
+                    "time_base": "1/48000", "start_time": "0", "duration": "1",
+                    "extradata_size": 0, "extradata_hash": None,
+                    "disposition": {}, "side_data_list": [],
+                },
+            ],
+            "format": {"start_time": "0", "duration": "1"},
+            "chapters": [],
+        }
+        target_probe = {
+            "streams": [
+                {
+                    **source_probe["streams"][0],
+                    "codec_name": "hevc",
+                },
+                dict(source_probe["streams"][1]),
+            ],
+            "format": dict(source_probe["format"]),
+            "chapters": [],
+        }
+        frames = (MEDIA.FrameTiming(0.0, 1.0),)
+        source_digest = MEDIA.PacketDigest(2, "a" * 64, 0)
+        target_digest = MEDIA.PacketDigest(2, "b" * 64, 0)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            target = Path(temporary) / "target.mp4"
+            for digest, expected_errors in (
+                (source_digest, []),
+                (target_digest, ["Stream 1 packets differ"]),
+            ):
+                with (
+                    mock.patch.object(MEDIA, "exif_json", return_value={}),
+                    mock.patch.object(
+                        MEDIA, "probe", side_effect=[source_probe, target_probe]
+                    ),
+                    mock.patch.object(
+                        MEDIA, "video_frame_timings", side_effect=[frames, frames]
+                    ),
+                    mock.patch.object(
+                        MEDIA, "mp4_layout", return_value=mock.Mock(faststart=True)
+                    ),
+                    mock.patch.object(
+                        MEDIA,
+                        "remux_packet_digests",
+                        side_effect=[(source_digest,), (digest,)],
+                    ) as packet_digests,
+                ):
+                    errors = MEDIA.compare_metadata(
+                        source,
+                        target,
+                        MEDIA.Overrides(),
+                        "hevc",
+                        expected_dimensions=(64, 48),
+                    )
+                self.assertEqual(
+                    [error for error in errors if "packets differ" in error],
+                    expected_errors,
+                )
+                self.assertEqual(packet_digests.call_count, 2)
+                self.assertEqual(packet_digests.call_args_list[0].args[1], (1,))
+                self.assertEqual(packet_digests.call_args_list[1].args[1], (1,))
+
+    def test_packet_digest_ignores_unrequested_streams(self) -> None:
+        process = mock.Mock()
+        process.stdout = io.StringIO(
+            "stream_index=0|pts=0|dts=0|duration=1|flags=K__|"
+            "data_hash=SHA256:" + "a" * 64 + "\n"
+            "stream_index=1|pts=0|dts=0|duration=1|flags=K__|"
+            "data_hash=SHA256:" + "b" * 64 + "\n"
+        )
+        process.wait.return_value = 0
+        with mock.patch.object(MEDIA, "require_tool", return_value="ffprobe"):
+            with mock.patch.object(MEDIA.subprocess, "Popen", return_value=process):
+                digests = MEDIA.remux_packet_digests(Path("source.mp4"), (1,))
+        self.assertEqual(len(digests), 1)
+        self.assertEqual(digests[0].count, 1)
+
     def test_stream_verification_allows_container_rounding_only(self) -> None:
         self.assertEqual(MEDIA.stream_timing_tolerance({}, {}), 0.002)
         self.assertEqual(
