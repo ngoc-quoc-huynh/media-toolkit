@@ -18,17 +18,17 @@ pipx install . --force
 
 ## Commands
 
-| Task                      | Command                                                                      |
-|---------------------------|------------------------------------------------------------------------------|
-| Show version              | `media --version`                                                            |
-| Inspect a file            | `media FILE` or `media inspect FILE [--all] [--validate]`                    |
-| Show GPS                  | `media gps FILE`                                                             |
-| Find files without GPS    | `media --missing-gps` or `media missinggps [DIRECTORY]`                      |
-| Edit metadata             | `media [FILE] [-g LAT,LON] [-d DATE] [-t TAG]... [-m append\|replace]`         |
-| Copy metadata             | `media -c SOURCE TARGET` or `media metadatacopy SOURCE TARGET`               |
-| Remux without re-encoding | `media remux INPUT OUTPUT [--force]`                                         |
-| Convert video to HEVC     | `media hevc INPUT OUTPUT [-r source\|1080p] [--force]`                       |
-| Verify an output          | `media verify SOURCE OUTPUT [--mode auto\|hevc\|remux\|metadata]`            |
+| Task                      | Command                                                                |
+|---------------------------|------------------------------------------------------------------------|
+| Show version              | `media --version`                                                      |
+| Inspect a file            | `media FILE` or `media inspect FILE [--all] [--validate]`              |
+| Show GPS                  | `media gps FILE`                                                       |
+| Validate GPS and filename | `media validate [FILE_OR_DIRECTORY]`                                   |
+| Edit metadata             | `media [FILE] [-g LAT,LON] [-d DATE] [-t TAG]... [-m append\|replace]` |
+| Copy metadata             | `media -c SOURCE TARGET` or `media metadatacopy SOURCE TARGET`         |
+| Remux without re-encoding | `media remux INPUT OUTPUT [--force]`                                   |
+| Convert video to HEVC     | `media hevc INPUT OUTPUT [-r source\|1080p] [--force]`                 |
+| Verify an output          | `media verify SOURCE OUTPUT [--mode auto\|hevc\|remux\|metadata]`      |
 
 Run `media --help` or `media COMMAND --help` for long-form editing commands and metadata options.
 
@@ -40,12 +40,18 @@ media IMG_001.jpg -g "51.036703,12.109936" -d 2026-08-19 -t activities/boulderin
 media IMG_002.jpg -d "2026-08-19 14:05"
 media -g "51.036703,12.109936" -t context/friends
 media -c source.mp4 target.mp4
+media validate
+media validate VID_20260509_215218.mp4
 media remux input.mp4 output.mp4
 media hevc input.mp4 output.mp4 -r 1080p
 ```
 
 Metadata changes without `FILE` apply to supported files directly in the current directory. This does not recurse into
 subdirectories. Dates without a time are stored at noon. Explicit MP4/MOV times are interpreted as UTC.
+
+`media validate` checks supported files directly in the current directory, or only the supplied file. Each file must
+contain GPS coordinates and a valid `YYYYMMDD_HHMMSS` timestamp somewhere in its name; arbitrary prefixes and suffixes
+are allowed. Videos must also use faststart. The final summary lists the scan count and every failed file.
 
 ## Safety and preservation
 
