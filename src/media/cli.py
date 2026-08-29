@@ -92,6 +92,7 @@ HEVC_SOURCE_PIXEL_FORMATS = frozenset({
 })
 TIMING_ROUNDING_TOLERANCE = 0.002
 MAX_HEVC_REORDERED_FRAMES = 16
+FILENAME_TIMESTAMP = re.compile(r"(\d{8})_(\d{6})")
 
 
 class MediaError(RuntimeError):
@@ -644,6 +645,16 @@ def gps_value(metadata: dict[str, Any]) -> tuple[float, float] | None:
             result = result[0], -abs(result[1])
         return result
     return None
+
+
+def has_valid_gps(metadata: dict[str, Any]) -> bool:
+    value = gps_value(metadata)
+    return bool(
+        value is not None
+        and all(math.isfinite(coordinate) for coordinate in value)
+        and -90 <= value[0] <= 90
+        and -180 <= value[1] <= 180
+    )
 
 
 def gps_groups(metadata: dict[str, Any]) -> frozenset[str]:
@@ -2533,17 +2544,73 @@ def show_gps(path_value: str | Path) -> None:
     run([require_tool("exiftool"), "-a", "-G1", "-s", "-n", "-GPS*", "-LocationInformation", str(path)], capture=False)
 
 
-def missing_gps(directory_value: str | Path) -> None:
-    directory = Path(directory_value).expanduser().resolve()
-    if not directory.is_dir():
-        raise MediaError(f"Directory not found: {directory}")
-    command = [
-        require_tool("exiftool"), "-q", "-if",
-        "not (defined $GPSLatitude and defined $GPSLongitude)", "-p", "$Directory/$FileName",
-    ]
-    for extension in sorted(MEDIA_EXTENSIONS):
-        command.extend(["-ext", extension.lstrip(".")])
-    run([*command, str(directory)], capture=False)
+def has_filename_timestamp(path: Path) -> bool:
+    for date_value, time_value in FILENAME_TIMESTAMP.findall(path.stem):
+        try:
+            dt.datetime.strptime(date_value + time_value, "%Y%m%d%H%M%S")
+        except ValueError:
+            continue
+        return True
+    return False
+
+
+def validation_files(path_value: str | Path) -> list[Path]:
+    path = Path(path_value).expanduser().resolve()
+    if path.is_file():
+        media_kind(path)
+        return [path]
+    if not path.is_dir():
+        raise MediaError(f"File or directory not found: {path}")
+    return sorted(
+        candidate
+        for candidate in path.iterdir()
+        if not candidate.is_symlink()
+        and candidate.is_file()
+        and candidate.suffix.lower() in MEDIA_EXTENSIONS
+    )
+
+
+def validate_archive(path_value: str | Path = ".") -> int:
+    files = validation_files(path_value)
+    if not files:
+        print("No supported media files found.")
+        print("\nScanned: 0 file(s)")
+        print("Failed: 0 file(s)")
+        return 1
+    require_tool("exiftool")
+    failed: list[Path] = []
+    for path in files:
+        errors: list[str] = []
+        try:
+            if not has_valid_gps(exif_json(path)):
+                errors.append("missing or invalid GPS coordinates")
+        except MediaError as error:
+            errors.append(str(error))
+        if not has_filename_timestamp(path):
+            errors.append("name has no valid YYYYMMDD_HHMMSS timestamp")
+        if path.suffix.lower() in VIDEO_EXTENSIONS:
+            try:
+                faststart = mp4_layout(path).faststart
+            except MediaError as error:
+                errors.append(str(error))
+            else:
+                if faststart is not True:
+                    errors.append("video is not faststart")
+        if errors:
+            failed.append(path)
+            print(f"FAILED: {path}")
+            for error in errors:
+                print(f"  - {error}")
+        else:
+            print(f"OK: {path}")
+
+    print(f"\nScanned: {len(files)} file(s)")
+    print(f"Failed: {len(failed)} file(s)")
+    if failed:
+        print("Failed files:")
+        for path in failed:
+            print(f"  {path}")
+    return 1 if failed else 0
 
 
 def add_override_arguments(parser: argparse.ArgumentParser) -> None:
@@ -2572,7 +2639,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     item = commands.add_parser("inspect"); item.add_argument("file"); item.add_argument("--all", action="store_true", dest="show_all"); item.add_argument("--validate", action="store_true")
     item = commands.add_parser("gps"); item.add_argument("file")
-    item = commands.add_parser("missinggps"); item.add_argument("directory", nargs="?", default=".")
+    item = commands.add_parser("validate", help="check GPS and filename timestamps"); item.add_argument("path", nargs="?", default=".", metavar="FILE_OR_DIRECTORY", help="supported file or directory (default: current directory)")
     item = commands.add_parser("edit"); item.add_argument("file"); add_override_arguments(item)
     item = commands.add_parser("gpsset"); item.add_argument("file"); item.add_argument("coordinates")
     item = commands.add_parser("dateset"); item.add_argument("file"); item.add_argument("capturedate", metavar="DATE", help="capture date/time (YYYY-MM-DD [HH:MM])")
@@ -2586,7 +2653,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 COMMAND_NAMES = frozenset({
-    "inspect", "gps", "missinggps", "edit", "gpsset", "dateset",
+    "inspect", "gps", "validate", "edit", "gpsset", "dateset",
     "tagadd", "tagremove", "metadatacopy", "remux", "hevc", "verify",
 })
 
@@ -2595,7 +2662,7 @@ def command_main(argv: Sequence[str]) -> int:
     args = build_parser().parse_args(argv)
     if args.command == "inspect": inspect_file(args.file, show_all=args.show_all, validate=args.validate)
     elif args.command == "gps": show_gps(args.file)
-    elif args.command == "missinggps": missing_gps(args.directory)
+    elif args.command == "validate": return validate_archive(args.path)
     elif args.command == "edit": edit_file(args.file, overrides_from_args(args))
     elif args.command == "gpsset": edit_file(args.file, Overrides(gps=args.coordinates))
     elif args.command == "dateset": edit_file(args.file, Overrides(date=args.capturedate))

@@ -17,7 +17,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="""specialized commands:
   media inspect FILE [--all] [--validate]
   media gps FILE
-  media missinggps [DIRECTORY]
+  media validate [FILE_OR_DIRECTORY]
   media edit FILE [metadata options]
   media metadatacopy SOURCE TARGET
   media remux INPUT OUTPUT [options]
@@ -34,7 +34,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-t", "--tag", "--tags", action="append", default=[])
     parser.add_argument("-m", "--tag-mode", choices=("append", "replace"))
     parser.add_argument("-c", "--copy-meta", nargs=2, metavar=("SOURCE", "TARGET"))
-    parser.add_argument("--missing-gps", action="store_true")
     return parser
 
 
@@ -44,13 +43,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.tag_mode and not args.tag:
         parser.error("--tag-mode requires at least one --tag")
     editing = args.gps is not None or args.date is not None or bool(args.tag)
-    selected = sum((args.missing_gps, args.copy_meta is not None, args.file is not None))
+    selected = sum((args.copy_meta is not None, args.file is not None))
     if selected > 1:
-        parser.error("choose only one file, --missing-gps, or --copy-meta")
-    if args.missing_gps:
-        if editing:
-            parser.error("--missing-gps cannot be combined with metadata changes")
-        return cli.main(("missinggps", "."))
+        parser.error("choose only one file or --copy-meta")
     if args.copy_meta:
         if editing:
             parser.error("--copy-meta cannot be combined with metadata changes")
