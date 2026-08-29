@@ -260,6 +260,14 @@ class ValidationTests(unittest.TestCase):
 
     def test_stream_verification_allows_container_rounding_only(self) -> None:
         self.assertEqual(MEDIA.stream_timing_tolerance({}, {}), 0.002)
+        self.assertEqual(
+            MEDIA.stream_timing_tolerance(
+                {"time_base": "1/90000"},
+                {"time_base": "1/1"},
+                maximum=MEDIA.TIMING_ROUNDING_TOLERANCE,
+            ),
+            0.002,
+        )
         source = {
             "streams": [{
                 "codec_type": "audio", "codec_name": "aac",
@@ -467,6 +475,109 @@ class ValidationTests(unittest.TestCase):
                 )
                 self.assertTrue(any(expected in error.lower() for error in errors))
                 self.assertIsNone(timing_proof)
+
+    def test_hevc_frame_timing_allows_decode_order_duration_reassignment(self) -> None:
+        source_frames = (
+            MEDIA.FrameTiming(6.161067, 0.033289),
+            MEDIA.FrameTiming(6.194356, 0.033300),
+            MEDIA.FrameTiming(6.227656, 0.033300),
+        )
+        target_frames = (
+            MEDIA.FrameTiming(6.161067, 0.033300),
+            MEDIA.FrameTiming(6.194356, 0.033300),
+            MEDIA.FrameTiming(6.227656, 0.133189),
+        )
+        source_probe = {
+            "streams": [{
+                "codec_type": "video", "time_base": "1/90000",
+                "duration": "6.260956",
+            }],
+            "format": {"duration": "6.269896"},
+        }
+        target_probe = {
+            "streams": [{
+                "codec_type": "video", "time_base": "1/90000",
+                "duration": "6.260956",
+            }],
+            "format": {"duration": "6.269896"},
+        }
+        fallback = MEDIA.matching_hevc_duration_delta(
+            source_probe, target_probe, source_frames[-1].duration
+        )
+        errors, timing_proof = MEDIA.compare_hevc_frame_timings(
+            source_frames, target_frames, 0.002, fallback
+        )
+
+        self.assertEqual(fallback, 0.0)
+        self.assertEqual(errors, [])
+        self.assertIsNotNone(timing_proof)
+        assert timing_proof is not None
+        self.assertEqual(timing_proof.endpoint_delta, 0.0)
+
+        shifted_target_frames = tuple(
+            MEDIA.FrameTiming(frame.timestamp + 1.0, frame.duration)
+            for frame in target_frames
+        )
+        errors, timing_proof = MEDIA.compare_hevc_frame_timings(
+            source_frames,
+            shifted_target_frames,
+            MEDIA.stream_timing_tolerance(
+                source_probe["streams"][0],
+                {**target_probe["streams"][0], "time_base": "1/1"},
+                maximum=MEDIA.TIMING_ROUNDING_TOLERANCE,
+            ),
+            fallback,
+        )
+        self.assertTrue(any("timestamp" in error.lower() for error in errors))
+        self.assertIsNone(timing_proof)
+
+        target_probe["streams"][0]["duration"] = "6.293956"
+        target_probe["format"]["duration"] = "6.304795"
+        self.assertIsNone(MEDIA.matching_hevc_duration_delta(
+            source_probe, target_probe, source_frames[-1].duration
+        ))
+        errors, timing_proof = MEDIA.compare_hevc_frame_timings(
+            source_frames, target_frames, 0.002
+        )
+        self.assertTrue(any("endpoint" in error.lower() for error in errors))
+        self.assertIsNone(timing_proof)
+
+        self.assertIsNone(MEDIA.matching_hevc_duration_delta(
+            source_probe, target_probe, float("nan")
+        ))
+
+    def test_hevc_probe_rejects_coarse_time_base_duration_drift(self) -> None:
+        source = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "h264",
+                "width": 1920, "height": 1080,
+                "time_base": "1/90000", "start_time": "0.0",
+                "duration": "10.0",
+            }],
+            "format": {"duration": "10.0"},
+            "chapters": [],
+        }
+        target = {
+            "streams": [{
+                "codec_type": "video", "codec_name": "hevc",
+                "width": 1920, "height": 1080,
+                "time_base": "1/1", "start_time": "0.0",
+                "duration": "10.5",
+            }],
+            "format": {"duration": "10.0"},
+            "chapters": [],
+        }
+
+        errors = MEDIA.compare_video_probes(
+            source,
+            target,
+            "hevc",
+            expected_dimensions=(1920, 1080),
+            allowed_hevc_duration_delta=0.0,
+        )
+        self.assertTrue(any(
+            "Stream 0 duration differs" in error for error in errors
+        ))
 
     def test_hevc_probe_verification_rejects_ambiguous_streams(self) -> None:
         source = {
