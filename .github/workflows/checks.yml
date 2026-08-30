@@ -35,7 +35,7 @@ jobs:
       - name: Install project tools
         uses: jdx/mise-action@v4
         with:
-          install_args: "python ffmpeg"
+          install_args: "python ffmpeg ruff"
           cache: true
 
       - name: Install media tools
@@ -56,6 +56,7 @@ jobs:
         run: |
           command -v ffmpeg
           command -v ffprobe
+          command -v ruff
           command -v exiftool
           command -v mp4extract
           command -v mp4edit

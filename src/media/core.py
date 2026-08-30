@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
+from pathlib import Path
 from typing import Sequence
 
 IMAGE_EXTENSIONS = {".heic", ".jpeg", ".jpg", ".png", ".webp"}
@@ -18,10 +18,14 @@ class MediaError(RuntimeError):
     pass
 
 
-def run(command: Sequence[str], *, capture: bool = True, check: bool = True) -> subprocess.CompletedProcess[str]:
+def run(
+    command: Sequence[str], *, capture: bool = True, check: bool = True
+) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
-            list(command), check=False, text=True,
+            list(command),
+            check=False,
+            text=True,
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None,
         )

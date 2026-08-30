@@ -77,6 +77,7 @@ are allowed. Videos must also use faststart. The final summary lists the scan co
 ## Development
 
 ```shell
+make style
 make check
 ```
 

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import math
 import os
-from pathlib import Path
 import re
 import struct
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, BinaryIO, Sequence
 
 from .core import VIDEO_EXTENSIONS, MediaError
@@ -149,20 +149,16 @@ def stream_rotation(stream: dict[str, Any]) -> float:
         if "rotation" in side_data:
             try:
                 return float(side_data["rotation"])
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 pass
     try:
         return float(stream.get("tags", {}).get("rotate", 0))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return 0.0
 
 
 def validated_stream_rotation(stream: dict[str, Any]) -> float:
-    values = [
-        item["rotation"]
-        for item in stream.get("side_data_list", [])
-        if "rotation" in item
-    ]
+    values = [item["rotation"] for item in stream.get("side_data_list", []) if "rotation" in item]
     if "rotate" in stream.get("tags", {}):
         values.append(stream["tags"]["rotate"])
     if not values:
@@ -172,8 +168,7 @@ def validated_stream_rotation(stream: dict[str, Any]) -> float:
     except (TypeError, ValueError) as error:
         raise MediaError("Malformed video rotation metadata.") from error
     if any(
-        not math.isfinite(rotation)
-        or not math.isclose(rotation % 90, 0, abs_tol=1e-6)
+        not math.isfinite(rotation) or not math.isclose(rotation % 90, 0, abs_tol=1e-6)
         for rotation in rotations
     ):
         raise MediaError("Malformed or non-right-angle video rotation metadata.")
@@ -203,15 +198,13 @@ def canonical_display_matrix(rotation: int) -> tuple[int, ...]:
         raise MediaError(f"Unsupported display rotation: {rotation}") from error
 
 
-def display_matrix_variants(
-    rotation: int, stream: dict[str, Any]
-) -> frozenset[tuple[int, ...]]:
+def display_matrix_variants(rotation: int, stream: dict[str, Any]) -> frozenset[tuple[int, ...]]:
     canonical = canonical_display_matrix(rotation)
     variants = {canonical}
     try:
         width = int(stream.get("width") or 0)
         height = int(stream.get("height") or 0)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return frozenset(variants)
     if width <= 0 or height <= 0:
         return frozenset(variants)
@@ -267,9 +260,7 @@ def validate_display_matrix(stream: dict[str, Any]) -> None:
     # pure-rotation option intentionally resets those terms to zero, while
     # some phone encoders use the equivalent frame-bound translation.
     if matrix not in display_matrix_variants(round(rotation), stream):
-        raise MediaError(
-            "Unsupported non-canonical video display matrix; refusing rotation."
-        )
+        raise MediaError("Unsupported non-canonical video display matrix; refusing rotation.")
 
 
 def video_track_tkhd(path: Path) -> Box:
@@ -291,9 +282,7 @@ def video_track_tkhd(path: Path) -> Box:
         if handler_type == b"vide":
             candidates.append(tkhd[0])
     if len(candidates) != 1:
-        raise MediaError(
-            "Rotation requires exactly one identifiable video track in the MP4."
-        )
+        raise MediaError("Rotation requires exactly one identifiable video track in the MP4.")
     return candidates[0]
 
 

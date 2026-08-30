@@ -30,7 +30,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("file", nargs="?")
     parser.add_argument("-g", "--gps")
     parser.add_argument(
-        "-d", "--date", metavar="DATE",
+        "-d",
+        "--date",
+        metavar="DATE",
         help="capture date/time (YYYY-MM-DD [HH:MM])",
     )
     parser.add_argument("-t", "--tag", "--tags", action="append", default=[])
