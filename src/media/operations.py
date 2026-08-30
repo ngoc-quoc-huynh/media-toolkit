@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
@@ -14,10 +11,12 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from .core import (
-    IMAGE_EXTENSIONS,
     MEDIA_EXTENSIONS,
     VIDEO_EXTENSIONS,
     MediaError,
@@ -79,9 +78,7 @@ class OutputTarget:
     identity: tuple[int, int, int, int] | None
 
 
-def validate_output_path(
-    source: Path, value: str | Path, force: bool
-) -> OutputTarget:
+def validate_output_path(source: Path, value: str | Path, force: bool) -> OutputTarget:
     requested = Path(value).expanduser()
     output = requested.parent.resolve() / requested.name
     exists = os.path.lexists(output)
@@ -113,11 +110,7 @@ def publish(temporary: Path, target: OutputTarget) -> None:
             raise MediaError(
                 f"Output appeared before publication; refusing to replace it: {output}"
             )
-    elif (
-        output.is_symlink()
-        or not output.is_file()
-        or file_identity(output) != target.identity
-    ):
+    elif output.is_symlink() or not output.is_file() or file_identity(output) != target.identity:
         raise MediaError(f"Output changed before publication: {output}")
     os.replace(temporary, output)
 
@@ -170,9 +163,7 @@ def ffmpeg_progress_status(
         remaining = estimated_remaining(
             duration_seconds, progress.get("out_time"), progress.get("speed")
         )
-        parts.append(
-            f"eta {format_elapsed(remaining) if remaining is not None else '--:--:--'}"
-        )
+        parts.append(f"eta {format_elapsed(remaining) if remaining is not None else '--:--:--'}")
     media_seconds = parse_ffmpeg_time(progress.get("out_time"))
     if progress.get("out_time") not in {None, "N/A"} and media_seconds is not None:
         parts.append(f"media {format_elapsed(media_seconds)}")
@@ -195,8 +186,17 @@ def read_ffmpeg_output(
     progress: dict[str, str] = {}
     diagnostics: list[str] = []
     progress_keys = {
-        "bitrate", "drop_frames", "dup_frames", "fps", "frame", "out_time",
-        "out_time_ms", "out_time_us", "progress", "speed", "total_size",
+        "bitrate",
+        "drop_frames",
+        "dup_frames",
+        "fps",
+        "frame",
+        "out_time",
+        "out_time_ms",
+        "out_time_us",
+        "progress",
+        "speed",
+        "total_size",
     }
     for raw_line in stderr:
         line = raw_line.rstrip("\r\n")
@@ -227,8 +227,17 @@ def ffmpeg_run(
     show_eta: bool = False,
 ) -> None:
     command = [
-        require_tool("ffmpeg"), "-nostdin", "-hide_banner", "-loglevel", "error",
-        "-stats_period", "1", "-progress", "pipe:2", "-nostats", *arguments,
+        require_tool("ffmpeg"),
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-stats_period",
+        "1",
+        "-progress",
+        "pipe:2",
+        "-nostats",
+        *arguments,
     ]
     print(f"FFmpeg: {shlex.join(command)}")
     started = time.monotonic()
@@ -452,14 +461,18 @@ def transform(
             rotation=rotation,
             layout=layout,
         )
-        expected_dimensions = None if copied else ffmpeg_transform(
-            source,
-            temporary,
-            mode=mode,
-            overrides=overrides,
-            max_long_edge=max_long_edge,
-            rotation=rotation,
-            xiaomi=xiaomi,
+        expected_dimensions = (
+            None
+            if copied
+            else ffmpeg_transform(
+                source,
+                temporary,
+                mode=mode,
+                overrides=overrides,
+                max_long_edge=max_long_edge,
+                rotation=rotation,
+                xiaomi=xiaomi,
+            )
         )
         verify_files(
             source,
@@ -601,10 +614,9 @@ def edit_directory(directory_value: str | Path, overrides: Overrides) -> None:
     if not overrides.requested:
         raise MediaError("Directory editing requires at least one metadata change.")
     files = sorted(
-        path for path in directory.iterdir()
-        if not path.is_symlink()
-        and path.is_file()
-        and path.suffix.lower() in MEDIA_EXTENSIONS
+        path
+        for path in directory.iterdir()
+        if not path.is_symlink() and path.is_file() and path.suffix.lower() in MEDIA_EXTENSIONS
     )
     if not files:
         raise MediaError(f"No supported media files found in: {directory}")
@@ -649,21 +661,23 @@ def inspection_stream_details(stream: dict[str, Any]) -> list[str]:
     ]
     if stream.get("codec_type") == "video":
         width, height = effective_dimensions(stream)
-        details.extend([
-            f"stored={stream.get('width')}x{stream.get('height')}",
-            f"display={width}x{height}",
-            f"rotation={stream_rotation(stream):g}",
-            f"pix_fmt={stream.get('pix_fmt', 'unknown')}",
-            f"fps={stream.get('avg_frame_rate', 'unknown')}",
-            "color=" + "/".join(
-                str(stream.get(field, "unknown")) for field in COLOR_FIELDS
-            ),
-        ])
+        details.extend(
+            [
+                f"stored={stream.get('width')}x{stream.get('height')}",
+                f"display={width}x{height}",
+                f"rotation={stream_rotation(stream):g}",
+                f"pix_fmt={stream.get('pix_fmt', 'unknown')}",
+                f"fps={stream.get('avg_frame_rate', 'unknown')}",
+                "color=" + "/".join(str(stream.get(field, "unknown")) for field in COLOR_FIELDS),
+            ]
+        )
     elif stream.get("codec_type") == "audio":
-        details.extend([
-            f"rate={stream.get('sample_rate', 'unknown')}",
-            f"channels={stream.get('channels', 'unknown')}",
-        ])
+        details.extend(
+            [
+                f"rate={stream.get('sample_rate', 'unknown')}",
+                f"channels={stream.get('channels', 'unknown')}",
+            ]
+        )
     if stream.get("bit_rate") is not None:
         details.append(f"bitrate={stream['bit_rate']}")
     return details
@@ -673,18 +687,35 @@ def inspect_with_exiftool(path: Path, *, show_all: bool, validate: bool) -> None
     exiftool = require_tool("exiftool")
     print("\nMetadata:", flush=True)
     command = [
-        exiftool, "-a", "-G1", "-s", "-api", "QuickTimeUTC=1",
-        "-api", "LargeFileSupport=1",
+        exiftool,
+        "-a",
+        "-G1",
+        "-s",
+        "-api",
+        "QuickTimeUTC=1",
+        "-api",
+        "LargeFileSupport=1",
     ]
     if not show_all:
         command.extend(["-n", *IMPORTANT_TAGS])
     run([*command, str(path)], capture=False)
     if validate:
         print("\nValidation:", flush=True)
-        run([
-            exiftool, "-validate", "-warning", "-error", "-a", "-G1", "-s",
-            "-api", "LargeFileSupport=1", str(path),
-        ], capture=False)
+        run(
+            [
+                exiftool,
+                "-validate",
+                "-warning",
+                "-error",
+                "-a",
+                "-G1",
+                "-s",
+                "-api",
+                "LargeFileSupport=1",
+                str(path),
+            ],
+            capture=False,
+        )
 
 
 def inspect_file(path_value: str | Path, *, show_all: bool, validate: bool) -> None:
@@ -701,7 +732,19 @@ def inspect_file(path_value: str | Path, *, show_all: bool, validate: bool) -> N
 
 def show_gps(path_value: str | Path) -> None:
     path = require_file(path_value)
-    run([require_tool("exiftool"), "-a", "-G1", "-s", "-n", "-GPS*", "-LocationInformation", str(path)], capture=False)
+    run(
+        [
+            require_tool("exiftool"),
+            "-a",
+            "-G1",
+            "-s",
+            "-n",
+            "-GPS*",
+            "-LocationInformation",
+            str(path),
+        ],
+        capture=False,
+    )
 
 
 def has_filename_timestamp(path: Path) -> bool:

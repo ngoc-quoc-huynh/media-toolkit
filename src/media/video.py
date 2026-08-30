@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from fractions import Fraction
 import hashlib
 import json
 import math
-from pathlib import Path
 import re
 import shlex
 import subprocess
 import tempfile
+from dataclasses import dataclass
+from fractions import Fraction
+from pathlib import Path
 from typing import Any, Sequence
 
 from .core import MediaError, media_kind, require_file, require_tool, run
@@ -34,7 +34,6 @@ from .metadata import (
     xiaomi_metadata_values,
 )
 from .mp4 import (
-    REMUX_ROTATIONS,
     canonical_display_matrix,
     display_matrix_values,
     mp4_layout,
@@ -47,42 +46,110 @@ from .mp4 import (
 )
 
 COLOR_FIELDS = (
-    "color_range", "color_space", "color_transfer", "color_primaries",
+    "color_range",
+    "color_space",
+    "color_transfer",
+    "color_primaries",
     "chroma_location",
 )
 HEVC_COLOR_VALUES = {
     "color_range": frozenset({"unknown", "tv", "pc"}),
-    "color_space": frozenset({
-        "unknown", "gbr", "bt709", "fcc", "bt470bg", "smpte170m",
-        "smpte240m", "ycgco", "ycgco-re", "ycgco-ro", "bt2020nc",
-        "bt2020c", "smpte2085", "chroma-derived-nc", "chroma-derived-c",
-        "ictcp", "ipt-c2",
-    }),
-    "color_transfer": frozenset({
-        "unknown", "bt709", "bt470m", "bt470bg", "smpte170m", "smpte240m",
-        "linear", "log100", "log316", "iec61966-2-4", "bt1361e",
-        "iec61966-2-1", "bt2020-10", "bt2020-12", "smpte2084", "smpte428",
-        "arib-std-b67", "vlog",
-    }),
-    "color_primaries": frozenset({
-        "unknown", "bt709", "bt470m", "bt470bg", "smpte170m", "smpte240m",
-        "film", "bt2020", "smpte428", "smpte431", "smpte432", "jedec-p22",
-        "ebu3213", "vgamut",
-    }),
-    "chroma_location": frozenset({
-        "unknown", "left", "center", "topleft", "top", "bottomleft", "bottom",
-    }),
+    "color_space": frozenset(
+        {
+            "unknown",
+            "gbr",
+            "bt709",
+            "fcc",
+            "bt470bg",
+            "smpte170m",
+            "smpte240m",
+            "ycgco",
+            "ycgco-re",
+            "ycgco-ro",
+            "bt2020nc",
+            "bt2020c",
+            "smpte2085",
+            "chroma-derived-nc",
+            "chroma-derived-c",
+            "ictcp",
+            "ipt-c2",
+        }
+    ),
+    "color_transfer": frozenset(
+        {
+            "unknown",
+            "bt709",
+            "bt470m",
+            "bt470bg",
+            "smpte170m",
+            "smpte240m",
+            "linear",
+            "log100",
+            "log316",
+            "iec61966-2-4",
+            "bt1361e",
+            "iec61966-2-1",
+            "bt2020-10",
+            "bt2020-12",
+            "smpte2084",
+            "smpte428",
+            "arib-std-b67",
+            "vlog",
+        }
+    ),
+    "color_primaries": frozenset(
+        {
+            "unknown",
+            "bt709",
+            "bt470m",
+            "bt470bg",
+            "smpte170m",
+            "smpte240m",
+            "film",
+            "bt2020",
+            "smpte428",
+            "smpte431",
+            "smpte432",
+            "jedec-p22",
+            "ebu3213",
+            "vgamut",
+        }
+    ),
+    "chroma_location": frozenset(
+        {
+            "unknown",
+            "left",
+            "center",
+            "topleft",
+            "top",
+            "bottomleft",
+            "bottom",
+        }
+    ),
 }
 HEVC_CRF = 20
 HEVC_PRESET = "slow"
 HEVC_PIXEL_FORMAT = "yuv420p10le"
 
-HEVC_SOURCE_PIXEL_FORMATS = frozenset({
-    "gray", "gray9be", "gray9le", "gray10be", "gray10le",
-    "nv12", "nv21", "p010be", "p010le",
-    "yuv420p", "yuv420p9be", "yuv420p9le", "yuv420p10be", "yuv420p10le",
-    "yuvj420p",
-})
+HEVC_SOURCE_PIXEL_FORMATS = frozenset(
+    {
+        "gray",
+        "gray9be",
+        "gray9le",
+        "gray10be",
+        "gray10le",
+        "nv12",
+        "nv21",
+        "p010be",
+        "p010le",
+        "yuv420p",
+        "yuv420p9be",
+        "yuv420p9le",
+        "yuv420p10be",
+        "yuv420p10le",
+        "yuvj420p",
+    }
+)
 TIMING_ROUNDING_TOLERANCE = 0.002
 MAX_HEVC_REORDERED_FRAMES = 16
 
@@ -140,9 +207,7 @@ class _PacketTimingState:
             self.malformed = True
             return
         self.first_dts = dts if self.first_dts is None else min(self.first_dts, dts)
-        self.final_decode_endpoint = _latest_endpoint(
-            self.final_decode_endpoint, dts + duration
-        )
+        self.final_decode_endpoint = _latest_endpoint(self.final_decode_endpoint, dts + duration)
         self.final_presentation_endpoint = _latest_endpoint(
             self.final_presentation_endpoint, pts + duration
         )
@@ -238,10 +303,7 @@ def _parse_remux_packet(
         and re.search(r"(?:^|\|)dts=-?\d+(?:\||$)", fields) is not None
         and duration_match is not None
         and flags_match is not None
-        and re.search(
-            r"(?:^|\|)data_hash=SHA256:[0-9a-f]{64}(?:\||$)", fields
-        )
-        is not None
+        and re.search(r"(?:^|\|)data_hash=SHA256:[0-9a-f]{64}(?:\||$)", fields) is not None
     )
     if not valid:
         return True, None
@@ -258,10 +320,21 @@ def _parse_remux_packet(
 
 
 def probe(path: Path) -> dict[str, Any]:
-    output = run([
-        require_tool("ffprobe"), "-v", "error", "-show_format", "-show_streams",
-        "-show_chapters", "-show_data_hash", "sha256", "-of", "json", str(path),
-    ]).stdout
+    output = run(
+        [
+            require_tool("ffprobe"),
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-show_chapters",
+            "-show_data_hash",
+            "sha256",
+            "-of",
+            "json",
+            str(path),
+        ]
+    ).stdout
     try:
         return json.loads(output)
     except json.JSONDecodeError as error:
@@ -269,15 +342,27 @@ def probe(path: Path) -> dict[str, Any]:
 
 
 def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
-    output = run([
-        require_tool("ffprobe"), "-v", "error", "-select_streams", "v:0",
-        "-show_frames", "-show_entries",
-        "frame=best_effort_timestamp_time,duration_time", "-of", "json", str(path),
-    ]).stdout
+    output = run(
+        [
+            require_tool("ffprobe"),
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_frames",
+            "-show_entries",
+            "frame=best_effort_timestamp_time,duration_time",
+            "-of",
+            "json",
+            str(path),
+        ]
+    ).stdout
     try:
         data = json.loads(output)
     except json.JSONDecodeError as error:
-        raise MediaError(f"ffprobe returned invalid frame timing JSON for {path}: {error}") from error
+        raise MediaError(
+            f"ffprobe returned invalid frame timing JSON for {path}: {error}"
+        ) from error
     if not isinstance(data, dict):
         raise MediaError(f"ffprobe returned malformed frame timing data for {path}")
     frames = data.get("frames")
@@ -299,9 +384,17 @@ def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
 
 def video_packet_timing(path: Path) -> VideoPacketTiming:
     command = [
-        require_tool("ffprobe"), "-v", "error", "-select_streams", "v:0",
-        "-show_packets", "-show_entries", "packet=pts_time,dts_time,duration_time",
-        "-of", "compact=p=0:nk=0", str(path),
+        require_tool("ffprobe"),
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_packets",
+        "-show_entries",
+        "packet=pts_time,dts_time,duration_time",
+        "-of",
+        "compact=p=0:nk=0",
+        str(path),
     ]
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as diagnostics:
         try:
@@ -379,14 +472,19 @@ def copied_stream_packet_spec(
     )
 
 
-def remux_packet_digests(
-    path: Path, indexes: Sequence[int]
-) -> tuple[PacketDigest, ...]:
+def remux_packet_digests(path: Path, indexes: Sequence[int]) -> tuple[PacketDigest, ...]:
     command = [
-        require_tool("ffprobe"), "-v", "error", "-show_packets",
+        require_tool("ffprobe"),
+        "-v",
+        "error",
+        "-show_packets",
         "-show_entries",
         "packet=stream_index,pts,dts,duration,flags,data_hash:packet_side_data",
-        "-show_data_hash", "sha256", "-of", "compact=p=0:nk=0", str(path),
+        "-show_data_hash",
+        "sha256",
+        "-of",
+        "compact=p=0:nk=0",
+        str(path),
     ]
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as diagnostics:
         try:
@@ -434,7 +532,9 @@ def video_streams(data: dict[str, Any]) -> tuple[dict[str, Any], ...]:
 
 def effective_dimensions(stream: dict[str, Any]) -> tuple[int, int]:
     width, height = int(stream.get("width") or 0), int(stream.get("height") or 0)
-    return (height, width) if int(round(abs(stream_rotation(stream)))) % 180 == 90 else (width, height)
+    return (
+        (height, width) if int(round(abs(stream_rotation(stream)))) % 180 == 90 else (width, height)
+    )
 
 
 def sample_aspect_ratio(stream: dict[str, Any]) -> Fraction | None:
@@ -443,7 +543,7 @@ def sample_aspect_ratio(stream: dict[str, Any]) -> Fraction | None:
         return None
     try:
         ratio = Fraction(str(value).replace(":", "/"))
-    except (ValueError, ZeroDivisionError):
+    except ValueError, ZeroDivisionError:
         return None
     return ratio if ratio > 0 else None
 
@@ -451,7 +551,7 @@ def sample_aspect_ratio(stream: dict[str, Any]) -> Fraction | None:
 def numeric_time(value: Any) -> float | None:
     try:
         result = float(value)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
     return result if math.isfinite(result) else None
 
@@ -459,7 +559,7 @@ def numeric_time(value: Any) -> float | None:
 def time_base_seconds(value: Any) -> float | None:
     try:
         result = float(Fraction(str(value)))
-    except (ValueError, ZeroDivisionError):
+    except ValueError, ZeroDivisionError:
         return None
     return result if math.isfinite(result) and result > 0 else None
 
@@ -469,7 +569,7 @@ def frame_count(value: Any) -> int | None:
         return None
     try:
         result = int(str(value))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
     return result if result >= 0 else None
 
@@ -498,32 +598,27 @@ def compare_hevc_frame_timings(
     fallback_endpoint_delta: float | None = None,
 ) -> tuple[list[str], FrameTimingProof | None]:
     if len(source_frames) != len(target_frames):
-        return [
-            f"Video frame count differs: {len(source_frames)} -> {len(target_frames)}"
-        ], None
+        return [f"Video frame count differs: {len(source_frames)} -> {len(target_frames)}"], None
     if not source_frames:
         return ["Video frame timing is unavailable"], None
     for position, (source, target) in enumerate(zip(source_frames, target_frames)):
-        if not math.isclose(
-            source.timestamp, target.timestamp, rel_tol=0.0, abs_tol=tolerance
-        ):
+        if not math.isclose(source.timestamp, target.timestamp, rel_tol=0.0, abs_tol=tolerance):
             return [
                 f"Video frame {position} timestamp differs: "
                 f"{source.timestamp} -> {target.timestamp}"
             ], None
     source_final, target_final = source_frames[-1], target_frames[-1]
     endpoint_delta = (
-        target_final.timestamp + target_final.duration
-        - source_final.timestamp - source_final.duration
+        target_final.timestamp
+        + target_final.duration
+        - source_final.timestamp
+        - source_final.duration
     )
     if abs(endpoint_delta) > source_final.duration:
         # FFprobe can associate an HEVC packet duration with the wrong
         # presentation frame after B-frame reordering. Only an independently
         # matching stream/container endpoint may replace that value.
-        if (
-            fallback_endpoint_delta is None
-            or abs(fallback_endpoint_delta) > source_final.duration
-        ):
+        if fallback_endpoint_delta is None or abs(fallback_endpoint_delta) > source_final.duration:
             return [
                 "Final video frame endpoint differs by more than one source frame: "
                 f"{endpoint_delta}"
@@ -594,19 +689,12 @@ def _chapter_field_matches(
     return matches, source_value, target_value
 
 
-def _compare_chapter(
-    position: int, source: dict[str, Any], target: dict[str, Any]
-) -> list[str]:
+def _compare_chapter(position: int, source: dict[str, Any], target: dict[str, Any]) -> list[str]:
     errors: list[str] = []
     for field, label in (("start", "start time"), ("end", "end time")):
-        matches, source_value, target_value = _chapter_field_matches(
-            source, target, field
-        )
+        matches, source_value, target_value = _chapter_field_matches(source, target, field)
         if not matches:
-            errors.append(
-                f"Chapter {position} {label} differs: "
-                f"{source_value} -> {target_value}"
-            )
+            errors.append(f"Chapter {position} {label} differs: {source_value} -> {target_value}")
     if (source.get("tags") or {}) != (target.get("tags") or {}):
         errors.append(f"Chapter {position} metadata differs")
     return errors
@@ -626,9 +714,7 @@ def compare_chapters(
     return errors
 
 
-def copied_stream_configuration_matches(
-    source: dict[str, Any], target: dict[str, Any]
-) -> bool:
+def copied_stream_configuration_matches(source: dict[str, Any], target: dict[str, Any]) -> bool:
     fields = ("extradata_size", "extradata_hash", "disposition", "side_data_list")
     if any(source.get(field) != target.get(field) for field in fields):
         return False
@@ -710,9 +796,7 @@ def proven_hevc_duration_delta(
     source_video = video_streams(source_probe)[0]
     target_video = video_streams(target_probe)[0]
     tolerance = stream_timing_tolerance(source_video, target_video)
-    if not math.isclose(
-        proof.endpoint_delta, 0.0, rel_tol=0.0, abs_tol=tolerance
-    ):
+    if not math.isclose(proof.endpoint_delta, 0.0, rel_tol=0.0, abs_tol=tolerance):
         return proof.endpoint_delta
 
     matching_delta = matching_hevc_duration_delta(
@@ -811,12 +895,8 @@ def proven_hevc_duration_deltas(
         or reordered_frames > MAX_HEVC_REORDERED_FRAMES
     ):
         return None
-    source_frame_endpoint = (
-        frame_proof.source_final_timestamp + frame_proof.source_final_duration
-    )
-    target_frame_endpoint = (
-        frame_proof.target_final_timestamp + frame_proof.target_final_duration
-    )
+    source_frame_endpoint = frame_proof.source_final_timestamp + frame_proof.source_final_duration
+    target_frame_endpoint = frame_proof.target_final_timestamp + frame_proof.target_final_duration
     if not (
         math.isclose(
             source_packet_timing.presentation_endpoint,
@@ -831,8 +911,7 @@ def proven_hevc_duration_deltas(
             abs_tol=TIMING_ROUNDING_TOLERANCE,
         )
         and math.isclose(
-            target_packet_timing.presentation_endpoint
-            - source_packet_timing.presentation_endpoint,
+            target_packet_timing.presentation_endpoint - source_packet_timing.presentation_endpoint,
             frame_proof.endpoint_delta,
             rel_tol=0.0,
             abs_tol=TIMING_ROUNDING_TOLERANCE,
@@ -847,10 +926,8 @@ def proven_hevc_duration_deltas(
         stream_delta > stream_tolerance
         or abs(stream_delta) > maximum_stream_delta + stream_tolerance
         or format_delta > TIMING_ROUNDING_TOLERANCE
-        or abs(format_delta)
-        > frame_proof.source_final_duration + TIMING_ROUNDING_TOLERANCE
-        or target_format_endpoint
-        < frame_proof.target_final_timestamp - TIMING_ROUNDING_TOLERANCE
+        or abs(format_delta) > frame_proof.source_final_duration + TIMING_ROUNDING_TOLERANCE
+        or target_format_endpoint < frame_proof.target_final_timestamp - TIMING_ROUNDING_TOLERANCE
     ):
         return None
     return HevcDurationProof(stream_delta, format_delta)
@@ -896,10 +973,7 @@ def _expected_video_dimensions(
         return source_dimensions
     width = int(source.get("width") or 0)
     height = int(source.get("height") or 0)
-    return (
-        (height, width) if abs(expected_rotation) % 180 == 90
-        else (width, height)
-    )
+    return (height, width) if abs(expected_rotation) % 180 == 90 else (width, height)
 
 
 def _compare_video_sample_aspect_ratio(
@@ -912,9 +986,7 @@ def _compare_video_sample_aspect_ratio(
                 f"{target.get('sample_aspect_ratio', 'unknown')}"
             ]
         return []
-    if (sample_aspect_ratio(source) or Fraction(1)) != (
-        sample_aspect_ratio(target) or Fraction(1)
-    ):
+    if (sample_aspect_ratio(source) or Fraction(1)) != (sample_aspect_ratio(target) or Fraction(1)):
         return [
             "Video sample aspect ratio differs: "
             f"{source.get('sample_aspect_ratio', 'unknown')} -> "
@@ -923,9 +995,7 @@ def _compare_video_sample_aspect_ratio(
     return []
 
 
-def _compare_video_frame_count(
-    source: dict[str, Any], target: dict[str, Any]
-) -> list[str]:
+def _compare_video_frame_count(source: dict[str, Any], target: dict[str, Any]) -> list[str]:
     source_frame_value = source.get("nb_frames")
     if source_frame_value is None:
         return []
@@ -951,10 +1021,7 @@ def _compare_probe_video_stream(
     for name in COLOR_FIELDS:
         value = source.get(name)
         if target.get(name) != value:
-            errors.append(
-                f"Video stream {position} {name} differs: "
-                f"{value} -> {target.get(name)}"
-            )
+            errors.append(f"Video stream {position} {name} differs: {value} -> {target.get(name)}")
     source_dimensions = effective_dimensions(source)
     target_dimensions = effective_dimensions(target)
     dimensions = _expected_video_dimensions(
@@ -965,15 +1032,9 @@ def _compare_probe_video_stream(
         expected_rotation,
     )
     if mode in {"hevc", "remux"} and dimensions != target_dimensions:
-        errors.append(
-            f"Video dimensions differ: expected {dimensions}, got {target_dimensions}"
-        )
+        errors.append(f"Video dimensions differ: expected {dimensions}, got {target_dimensions}")
     if mode == "hevc":
-        errors.extend(
-            _compare_video_sample_aspect_ratio(
-                source, target, require_square_pixels
-            )
-        )
+        errors.extend(_compare_video_sample_aspect_ratio(source, target, require_square_pixels))
     if source.get("field_order") != target.get("field_order"):
         errors.append(
             "Video field order differs: "
@@ -983,9 +1044,7 @@ def _compare_probe_video_stream(
     if mode == "verify" and (source_dimensions[0] > source_dimensions[1]) != (
         target_dimensions[0] > target_dimensions[1]
     ):
-        errors.append(
-            f"Displayed orientation differs: {source_dimensions} -> {target_dimensions}"
-        )
+        errors.append(f"Displayed orientation differs: {source_dimensions} -> {target_dimensions}")
     errors.extend(_compare_video_frame_count(source, target))
     return errors
 
@@ -997,9 +1056,7 @@ def _compare_probe_stream_codec(
     source_codec, target_codec = source.get("codec_name"), target.get("codec_name")
     if mode == "remux" or source_type != "video":
         if source_codec != target_codec:
-            return [
-                f"Stream {position} codec differs: {source_codec} -> {target_codec}"
-            ]
+            return [f"Stream {position} codec differs: {source_codec} -> {target_codec}"]
     elif mode == "hevc" and target_codec != "hevc":
         return [f"Stream {position} is not HEVC: {target_codec}"]
     return []
@@ -1017,9 +1074,8 @@ def _compare_probe_display_rotation(
     try:
         validate_display_matrix(source)
         target_matrix = display_matrix_values(target)
-        if (
-            target_matrix != canonical_display_matrix(expected_rotation)
-            and not (target_matrix is None and expected_rotation % 360 == 0)
+        if target_matrix != canonical_display_matrix(expected_rotation) and not (
+            target_matrix is None and expected_rotation % 360 == 0
         ):
             errors.append("Video display matrix differs from the requested rotation")
         actual_rotation = validated_stream_rotation(target)
@@ -1028,8 +1084,7 @@ def _compare_probe_display_rotation(
     else:
         if not rotation_matches(actual_rotation, expected_rotation):
             errors.append(
-                "Video rotation differs: expected "
-                f"{expected_rotation}, got {actual_rotation:g}"
+                f"Video rotation differs: expected {expected_rotation}, got {actual_rotation:g}"
             )
     return errors
 
@@ -1050,11 +1105,7 @@ def _compare_probe_copied_stream(
         if source.get(field) != target.get(field):
             errors.append(f"Stream {position} {field} differs")
     if expected_rotation is not None and source.get("codec_type") == "video":
-        errors.extend(
-            _compare_probe_display_rotation(
-                position, source, target, expected_rotation
-            )
-        )
+        errors.extend(_compare_probe_display_rotation(position, source, target, expected_rotation))
     elif source.get("side_data_list") != target.get("side_data_list"):
         errors.append(f"Stream {position} side_data_list differs")
     return errors
@@ -1070,12 +1121,7 @@ def _hevc_stream_duration_is_allowed(
     allowed_hevc_duration_delta: float | None,
     hevc_duration_proof: HevcDurationProof | None,
 ) -> bool:
-    if (
-        field != "duration"
-        or mode != "hevc"
-        or source_type != "video"
-        or target_value is None
-    ):
+    if field != "duration" or mode != "hevc" or source_type != "video" or target_value is None:
         return False
     if hevc_duration_proof is not None:
         expected_delta = hevc_duration_proof.stream_delta
@@ -1136,16 +1182,12 @@ def _compare_probe_stream_timing(
             source,
             target,
             maximum=(
-                TIMING_ROUNDING_TOLERANCE
-                if mode == "hevc" and source_type == "video"
-                else None
+                TIMING_ROUNDING_TOLERANCE if mode == "hevc" and source_type == "video" else None
             ),
         )
         if source_value is not None and (
             target_value is None
-            or not math.isclose(
-                source_value, target_value, rel_tol=0.0, abs_tol=tolerance
-            )
+            or not math.isclose(source_value, target_value, rel_tol=0.0, abs_tol=tolerance)
         ):
             if _hevc_stream_duration_is_allowed(
                 field,
@@ -1168,9 +1210,7 @@ def _compare_probe_stream_timing(
                 remux_packet_proof,
             ):
                 continue
-            errors.append(
-                f"Stream {position} {field} differs: {source_value} -> {target_value}"
-            )
+            errors.append(f"Stream {position} {field} differs: {source_value} -> {target_value}")
     return errors
 
 
@@ -1188,9 +1228,7 @@ def _compare_probe_stream(
 ) -> list[str]:
     source_type, target_type = source.get("codec_type"), target.get("codec_type")
     if source_type != target_type:
-        return [
-            f"Stream {position} type differs: {source_type} -> {target_type}"
-        ]
+        return [f"Stream {position} type differs: {source_type} -> {target_type}"]
     errors = _compare_probe_stream_codec(position, source, target, mode)
     if source_type == "video":
         errors.extend(
@@ -1205,11 +1243,7 @@ def _compare_probe_stream(
             )
         )
     if mode == "remux" or source_type != "video":
-        errors.extend(
-            _compare_probe_copied_stream(
-                position, source, target, expected_rotation
-            )
-        )
+        errors.extend(_compare_probe_copied_stream(position, source, target, expected_rotation))
     errors.extend(
         _compare_probe_stream_timing(
             position,
@@ -1264,10 +1298,7 @@ def _compare_probe_format_duration(
         not duration_matches
         and mode == "hevc"
         and target_duration is not None
-        and (
-            allowed_hevc_duration_delta is not None
-            or hevc_duration_proof is not None
-        )
+        and (allowed_hevc_duration_delta is not None or hevc_duration_proof is not None)
     ):
         duration_matches = math.isclose(
             target_duration - source_duration,
@@ -1385,8 +1416,7 @@ def _compare_gps_coordinates(
             return [f"Unexpected GPS coordinates: {actual_gps}"]
         return []
     if actual_gps is None or any(
-        not math.isclose(left, right, abs_tol=1e-7)
-        for left, right in zip(expected_gps, actual_gps)
+        not math.isclose(left, right, abs_tol=1e-7) for left, right in zip(expected_gps, actual_gps)
     ):
         return [f"GPS differs: expected {expected_gps}, got {actual_gps}"]
     return []
@@ -1398,12 +1428,9 @@ def _compare_image_gps_values(
     errors: list[str] = []
     for representation, value in image_gps_values(target_meta).items():
         if any(
-            not math.isclose(left, right, abs_tol=1e-7)
-            for left, right in zip(expected_gps, value)
+            not math.isclose(left, right, abs_tol=1e-7) for left, right in zip(expected_gps, value)
         ):
-            errors.append(
-                f"{representation} GPS differs: expected {expected_gps}, got {value}"
-            )
+            errors.append(f"{representation} GPS differs: expected {expected_gps}, got {value}")
     return errors
 
 
@@ -1416,9 +1443,7 @@ def _compare_gps_metadata(
 ) -> list[str]:
     actual_gps = gps_value(target_meta)
     errors = _compare_gps_coordinates(expected_gps, actual_gps)
-    expected_representations = expected_gps_representations(
-        source_meta, kind, overrides
-    )
+    expected_representations = expected_gps_representations(source_meta, kind, overrides)
     actual_representations = gps_representations(target_meta, kind)
     if actual_representations != expected_representations:
         errors.append(
@@ -1446,9 +1471,12 @@ def _compare_image_date_metadata(
     target_meta: dict[str, Any],
     expected_date: str,
 ) -> list[str]:
-    expected_date_tags = frozenset(image_date_values(source_meta)) or frozenset({
-        "ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate",
-    })
+    expected_date_tags = frozenset(image_date_values(source_meta)) or frozenset(
+        {
+            "ExifIFD:DateTimeOriginal",
+            "ExifIFD:CreateDate",
+        }
+    )
     actual_dates = image_date_values(target_meta)
     errors: list[str] = []
     if frozenset(actual_dates) != expected_date_tags:
@@ -1474,11 +1502,7 @@ def _compare_video_date_metadata(
         required_names.add("CreationDate")
     errors: list[str] = []
     for name in sorted(required_names):
-        values = [
-            value
-            for key, value in actual_dates.items()
-            if key.rsplit(":", 1)[-1] == name
-        ]
+        values = [value for key, value in actual_dates.items() if key.rsplit(":", 1)[-1] == name]
         if not values:
             errors.append(f"Video date representation is missing: {name}")
         for value in values:
@@ -1498,9 +1522,7 @@ def _compare_capture_date_metadata(
         expected_dates = date_values(source_meta, kind)
         actual_dates = date_values(target_meta, kind)
         if actual_dates != expected_dates:
-            return [
-                f"Capture dates differ: expected {expected_dates}, got {actual_dates}"
-            ]
+            return [f"Capture dates differ: expected {expected_dates}, got {actual_dates}"]
         return []
 
     expected_date = exif_capture_date(overrides.date)
@@ -1508,24 +1530,16 @@ def _compare_capture_date_metadata(
     if not is_expected_capture_date(actual_date, overrides.date, kind):
         errors.append(f"Capture date differs: expected {expected_date}, got {actual_date}")
     if kind == "image":
-        errors.extend(
-            _compare_image_date_metadata(source_meta, target_meta, expected_date)
-        )
+        errors.extend(_compare_image_date_metadata(source_meta, target_meta, expected_date))
     else:
-        errors.extend(
-            _compare_video_date_metadata(source_meta, target_meta, kind, overrides)
-        )
+        errors.extend(_compare_video_date_metadata(source_meta, target_meta, kind, overrides))
     return errors
 
 
-def _compare_camera_metadata(
-    source_meta: dict[str, Any], target_meta: dict[str, Any]
-) -> list[str]:
+def _compare_camera_metadata(source_meta: dict[str, Any], target_meta: dict[str, Any]) -> list[str]:
     source_camera, target_camera = camera_values(source_meta), camera_values(target_meta)
     if target_camera != source_camera:
-        return [
-            f"Camera metadata differs: expected {source_camera}, got {target_camera}"
-        ]
+        return [f"Camera metadata differs: expected {source_camera}, got {target_camera}"]
     return []
 
 
@@ -1535,9 +1549,7 @@ def _compare_preview_metadata(
     source_preview = "UserData:PreviewImage" in source_meta
     target_preview = "UserData:PreviewImage" in target_meta
     if target_preview != source_preview:
-        return [
-            f"PreviewImage presence differs: expected {source_preview}, got {target_preview}"
-        ]
+        return [f"PreviewImage presence differs: expected {source_preview}, got {target_preview}"]
     return []
 
 
@@ -1617,12 +1629,8 @@ def _compare_remux_packet_metadata(
     source_probe: dict[str, Any],
     target_probe: dict[str, Any],
 ) -> tuple[list[str], tuple[PacketDigest, ...] | None]:
-    source_packet_digests = remux_packet_digests(
-        source, stream_indexes(source_probe)
-    )
-    target_packet_digests = remux_packet_digests(
-        target, stream_indexes(target_probe)
-    )
+    source_packet_digests = remux_packet_digests(source, stream_indexes(source_probe))
+    target_packet_digests = remux_packet_digests(target, stream_indexes(target_probe))
     errors = compare_remux_packet_digests(
         source_packet_digests,
         target_packet_digests,
@@ -1651,9 +1659,7 @@ def _compare_copied_stream_packet_metadata(
     )
     if errors:
         return errors, None
-    proof: list[PacketDigest | None] = [
-        None for _ in source_probe.get("streams", [])
-    ]
+    proof: list[PacketDigest | None] = [None for _ in source_probe.get("streams", [])]
     for position, digest in zip(copied_positions, source_packet_digests):
         proof[position] = digest
     return [], tuple(proof)
@@ -1675,9 +1681,7 @@ def _compare_video_probe_metadata(
     remux_packet_proof: Sequence[PacketDigest | None] | None = None
     if mode == "hevc":
         timing_errors, allowed_hevc_duration_delta, hevc_duration_proof = (
-            _compare_hevc_timing_metadata(
-                source, target, source_probe, target_probe
-            )
+            _compare_hevc_timing_metadata(source, target, source_probe, target_probe)
         )
         errors.extend(timing_errors)
     if mode == "remux":
@@ -1744,13 +1748,9 @@ def compare_metadata(
     kind = media_kind(source)
     source_meta, target_meta = exif_json(source), exif_json(target)
     expected_gps = _expected_gps_value(source_meta, overrides)
-    errors = _compare_gps_metadata(
-        source_meta, target_meta, kind, overrides, expected_gps
-    )
+    errors = _compare_gps_metadata(source_meta, target_meta, kind, overrides, expected_gps)
     errors.extend(_compare_tag_metadata(source_meta, target_meta, overrides))
-    errors.extend(
-        _compare_capture_date_metadata(source_meta, target_meta, kind, overrides)
-    )
+    errors.extend(_compare_capture_date_metadata(source_meta, target_meta, kind, overrides))
     errors.extend(_compare_camera_metadata(source_meta, target_meta))
     errors.extend(_compare_preview_metadata(source_meta, target_meta))
     errors.extend(_compare_xiaomi_metadata(source, target, source_meta, target_meta))
@@ -1780,9 +1780,7 @@ def infer_verify_mode(source: Path, target: Path) -> str:
         return "hevc"
     if source_codec == target_codec:
         return "remux"
-    raise MediaError(
-        "Could not infer verification mode; use --mode hevc, remux, or metadata."
-    )
+    raise MediaError("Could not infer verification mode; use --mode hevc, remux, or metadata.")
 
 
 def _resolve_verify_mode(
@@ -1866,9 +1864,7 @@ def verify_files(
     print("Verification: OK")
 
 
-def assert_hevc_supported(
-    data: dict[str, Any], *, max_long_edge: int | None = None
-) -> None:
+def assert_hevc_supported(data: dict[str, Any], *, max_long_edge: int | None = None) -> None:
     streams = video_streams(data)
     if not streams:
         raise MediaError("HEVC conversion requires a video stream.")
@@ -1881,15 +1877,14 @@ def assert_hevc_supported(
             "The HEVC preset refuses interlaced or unknown field order: "
             f"{stream.get('field_order', 'unknown')}."
         )
-    side_types = {str(item.get("side_data_type", "")).lower() for item in stream.get("side_data_list", [])}
+    side_types = {
+        str(item.get("side_data_type", "")).lower() for item in stream.get("side_data_list", [])
+    }
     if stream.get("color_transfer") in {"arib-std-b67", "smpte2084"} or any(
         "dovi" in item or "mastering display" in item for item in side_types
     ):
         raise MediaError("The HEVC preset refuses HDR/Dolby Vision.")
-    if (
-        stream.get("codec_name") == "hevc"
-        and not hevc_downscale_requested(stream, max_long_edge)
-    ):
+    if stream.get("codec_name") == "hevc" and not hevc_downscale_requested(stream, max_long_edge):
         raise MediaError(
             "Input already uses HEVC; use `-r 1080p` only to downscale a larger "
             "video, or use `media remux INPUT OUTPUT`."
@@ -1916,8 +1911,7 @@ def expected_hevc_dimensions(
     display_width, display_height = hevc_display_dimensions(source_stream)
     scale = min(Fraction(1), Fraction(max_long_edge) / max(display_width, display_height))
     return tuple(
-        max(2, math.floor(value * scale / 2) * 2)
-        for value in (display_width, display_height)
+        max(2, math.floor(value * scale / 2) * 2) for value in (display_width, display_height)
     )
 
 
@@ -1928,8 +1922,7 @@ def hevc_display_dimensions(source_stream: dict[str, Any]) -> tuple[Fraction, Fr
     ratio = sample_aspect_ratio(source_stream)
     if source_stream.get("sample_aspect_ratio") is not None and ratio is None:
         raise MediaError(
-            "Malformed video sample aspect ratio: "
-            f"{source_stream['sample_aspect_ratio']}"
+            f"Malformed video sample aspect ratio: {source_stream['sample_aspect_ratio']}"
         )
     ratio = ratio or Fraction(1)
     rotated = int(round(abs(stream_rotation(source_stream)))) % 180 == 90
@@ -1938,9 +1931,7 @@ def hevc_display_dimensions(source_stream: dict[str, Any]) -> tuple[Fraction, Fr
     return display_width, display_height
 
 
-def hevc_downscale_requested(
-    source_stream: dict[str, Any], max_long_edge: int | None
-) -> bool:
+def hevc_downscale_requested(source_stream: dict[str, Any], max_long_edge: int | None) -> bool:
     if max_long_edge is None:
         return False
     display_width, display_height = hevc_display_dimensions(source_stream)
@@ -1959,18 +1950,28 @@ def resolution_max_long_edge(resolution: str, max_long_edge: int | None) -> int 
     return HEVC_RESOLUTIONS[resolution]
 
 
-def remux_arguments(
-    source: Path, target: Path, rotation: int | None = None
-) -> list[str]:
+def remux_arguments(source: Path, target: Path, rotation: int | None = None) -> list[str]:
     validate_remux_rotation(rotation)
     arguments = ["-y"]
     if rotation is not None:
         arguments.extend(["-display_rotation:v:0", str(rotation)])
-    arguments.extend([
-        "-i", str(source), "-map", "0", "-map_metadata", "0",
-        "-map_chapters", "0", "-c", "copy", "-movflags",
-        "+faststart+use_metadata_tags", str(target),
-    ])
+    arguments.extend(
+        [
+            "-i",
+            str(source),
+            "-map",
+            "0",
+            "-map_metadata",
+            "0",
+            "-map_chapters",
+            "0",
+            "-c",
+            "copy",
+            "-movflags",
+            "+faststart+use_metadata_tags",
+            str(target),
+        ]
+    )
     return arguments
 
 
@@ -1998,11 +1999,31 @@ def hevc_arguments(
     source_stream: dict[str, Any] | None = None,
 ) -> list[str]:
     arguments = [
-        "-y", "-i", str(source), "-map", "0", "-map_metadata", "0",
-        "-map_chapters", "0", "-c", "copy", "-c:v:0", "libx265",
-        "-preset:v:0", HEVC_PRESET, "-crf:v:0", str(HEVC_CRF),
-        "-pix_fmt:v:0", HEVC_PIXEL_FORMAT, "-tag:v:0", "hvc1",
-        "-fps_mode:v:0", "passthrough", "-enc_time_base:v:0", "demux",
+        "-y",
+        "-i",
+        str(source),
+        "-map",
+        "0",
+        "-map_metadata",
+        "0",
+        "-map_chapters",
+        "0",
+        "-c",
+        "copy",
+        "-c:v:0",
+        "libx265",
+        "-preset:v:0",
+        HEVC_PRESET,
+        "-crf:v:0",
+        str(HEVC_CRF),
+        "-pix_fmt:v:0",
+        HEVC_PIXEL_FORMAT,
+        "-tag:v:0",
+        "hvc1",
+        "-fps_mode:v:0",
+        "passthrough",
+        "-enc_time_base:v:0",
+        "demux",
     ]
     filters: list[str] = []
     if max_long_edge is not None:
