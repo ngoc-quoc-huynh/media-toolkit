@@ -39,41 +39,49 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
+def _editing_requested(args: argparse.Namespace) -> bool:
+    return args.gps is not None or args.date is not None or bool(args.tag)
+
+
+def _validate_args(
+    parser: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    *,
+    editing: bool,
+) -> None:
     if args.tag_mode and not args.tag:
         parser.error("--tag-mode requires at least one --tag")
-    editing = args.gps is not None or args.date is not None or bool(args.tag)
-    selected = sum((args.copy_meta is not None, args.file is not None))
-    if selected > 1:
+    if args.copy_meta is not None and args.file is not None:
         parser.error("choose only one file or --copy-meta")
-    if args.copy_meta:
-        if editing:
-            parser.error("--copy-meta cannot be combined with metadata changes")
+    if args.copy_meta is not None and editing:
+        parser.error("--copy-meta cannot be combined with metadata changes")
+    if args.copy_meta is None and args.file is None and not editing:
+        parser.error("provide a file or metadata changes for the current directory")
+
+
+def _overrides(args: argparse.Namespace) -> Overrides:
+    replacing_tags = args.tag_mode == "replace"
+    return Overrides(
+        gps=args.gps,
+        date=args.date,
+        tagsreplace=args.tag if replacing_tags else [],
+        tagadd=[] if replacing_tags else args.tag,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    editing = _editing_requested(args)
+    _validate_args(parser, args, editing=editing)
+
+    if args.copy_meta is not None:
         metadata_copy(*args.copy_meta)
-        return 0
+        return
     if args.file is None:
-        if not editing:
-            parser.error("provide a file or metadata changes for the current directory")
-        overrides = Overrides(
-            gps=args.gps,
-            date=args.date,
-            tagsreplace=args.tag if args.tag_mode == "replace" else [],
-            tagadd=args.tag if args.tag_mode != "replace" else [],
-        )
-        edit_directory(Path.cwd(), overrides)
-        return 0
+        edit_directory(Path.cwd(), _overrides(args))
+        return
     if not editing:
         inspect_file(args.file, show_all=False, validate=False)
-        return 0
-    edit_file(
-        args.file,
-        Overrides(
-            gps=args.gps,
-            date=args.date,
-            tagsreplace=args.tag if args.tag_mode == "replace" else [],
-            tagadd=args.tag if args.tag_mode != "replace" else [],
-        ),
-    )
-    return 0
+        return
+    edit_file(args.file, _overrides(args))

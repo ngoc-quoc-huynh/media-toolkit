@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Sequence
+from typing import Any
 
 from .core import (
     IMAGE_EXTENSIONS,
@@ -28,7 +29,6 @@ from .core import (
 )
 from .metadata import (
     IMPORTANT_TAGS,
-    AtomBaseline,
     Overrides,
     apply_overrides,
     copy_metadata_with_exiftool,
@@ -39,6 +39,7 @@ from .metadata import (
     verify_final_atoms,
 )
 from .mp4 import (
+    Mp4Layout,
     detects_xiaomi,
     mp4_layout,
     set_display_rotation_matrix,
@@ -157,6 +158,67 @@ def estimated_remaining(
     return max(0.0, duration_seconds - processed_seconds) / speed_value
 
 
+def ffmpeg_progress_status(
+    label: str,
+    started: float,
+    progress: dict[str, str],
+    duration_seconds: float | None,
+    show_eta: bool,
+) -> str:
+    parts = [f"{label}: elapsed {format_elapsed(time.monotonic() - started)}"]
+    if show_eta:
+        remaining = estimated_remaining(
+            duration_seconds, progress.get("out_time"), progress.get("speed")
+        )
+        parts.append(
+            f"eta {format_elapsed(remaining) if remaining is not None else '--:--:--'}"
+        )
+    media_seconds = parse_ffmpeg_time(progress.get("out_time"))
+    if progress.get("out_time") not in {None, "N/A"} and media_seconds is not None:
+        parts.append(f"media {format_elapsed(media_seconds)}")
+    for name, display in (("frame", "frame"), ("fps", "fps"), ("speed", "speed")):
+        if progress.get(name) not in {None, "N/A"}:
+            parts.append(f"{display} {progress[name]}")
+    return " | ".join(parts)
+
+
+def read_ffmpeg_output(
+    stderr: Iterable[str],
+    *,
+    label: str,
+    started: float,
+    duration_seconds: float | None,
+    show_eta: bool,
+    interactive: bool,
+    terminal_width: int,
+) -> list[str]:
+    progress: dict[str, str] = {}
+    diagnostics: list[str] = []
+    progress_keys = {
+        "bitrate", "drop_frames", "dup_frames", "fps", "frame", "out_time",
+        "out_time_ms", "out_time_us", "progress", "speed", "total_size",
+    }
+    for raw_line in stderr:
+        line = raw_line.rstrip("\r\n")
+        key, separator, value = line.partition("=")
+        if separator and key in progress_keys:
+            progress[key] = value
+            if key == "progress":
+                status = ffmpeg_progress_status(
+                    label, started, progress, duration_seconds, show_eta
+                )
+                if interactive:
+                    print(
+                        f"\x1b[2K\r{status[:terminal_width]}",
+                        end="",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+        elif line:
+            diagnostics.append(line)
+    return diagnostics
+
+
 def ffmpeg_run(
     arguments: Sequence[str],
     *,
@@ -170,14 +232,8 @@ def ffmpeg_run(
     ]
     print(f"FFmpeg: {shlex.join(command)}")
     started = time.monotonic()
-    progress: dict[str, str] = {}
-    diagnostics: list[str] = []
     interactive = sys.stderr.isatty()
     terminal_width = max(1, shutil.get_terminal_size(fallback=(120, 24)).columns - 1)
-    progress_keys = {
-        "bitrate", "drop_frames", "dup_frames", "fps", "frame", "out_time",
-        "out_time_ms", "out_time_us", "progress", "speed", "total_size",
-    }
     try:
         process = subprocess.Popen(
             command,
@@ -191,38 +247,15 @@ def ffmpeg_run(
 
     assert process.stderr is not None
     try:
-        for raw_line in process.stderr:
-            line = raw_line.rstrip("\r\n")
-            key, separator, value = line.partition("=")
-            if separator and key in progress_keys:
-                progress[key] = value
-                if key == "progress":
-                    parts = [f"{label}: elapsed {format_elapsed(time.monotonic() - started)}"]
-                    if show_eta:
-                        remaining = estimated_remaining(
-                            duration_seconds, progress.get("out_time"), progress.get("speed")
-                        )
-                        parts.append(
-                            f"eta {format_elapsed(remaining) if remaining is not None else '--:--:--'}"
-                        )
-                    if progress.get("out_time") not in {None, "N/A"}:
-                        media_seconds = parse_ffmpeg_time(progress["out_time"])
-                        if media_seconds is not None:
-                            parts.append(f"media {format_elapsed(media_seconds)}")
-                    for name, display in (("frame", "frame"), ("fps", "fps"), ("speed", "speed")):
-                        if progress.get(name) not in {None, "N/A"}:
-                            parts.append(f"{display} {progress[name]}")
-                    status = " | ".join(parts)
-                    if interactive:
-                        visible_status = status[:terminal_width]
-                        print(
-                            f"\x1b[2K\r{visible_status}",
-                            end="",
-                            file=sys.stderr,
-                            flush=True,
-                        )
-            elif line:
-                diagnostics.append(line)
+        diagnostics = read_ffmpeg_output(
+            process.stderr,
+            label=label,
+            started=started,
+            duration_seconds=duration_seconds,
+            show_eta=show_eta,
+            interactive=interactive,
+            terminal_width=terminal_width,
+        )
     finally:
         process.stderr.close()
 
@@ -257,23 +290,21 @@ def size_summary(source_size: int, output_size: int) -> str:
     return f"Size: {format_size(source_size)} -> {format_size(output_size)} ({change})"
 
 
-def transform(
+def validate_transform_request(
     source_value: str | Path,
     output_value: str | Path,
     *,
     mode: str,
     overrides: Overrides,
     force: bool,
-    max_long_edge: int | None = None,
-    rotation: int | None = None,
-) -> None:
+    rotation: int | None,
+) -> tuple[Path, OutputTarget]:
     source = require_file(source_value, "Source")
     source_kind = media_kind(source)
     if source_kind != "video":
         raise MediaError("FFmpeg transformations support videos only.")
     target = validate_output_path(source, output_value, force)
-    output = target.path
-    if media_kind(output) != source_kind:
+    if media_kind(target.path) != source_kind:
         raise MediaError("Input and output must both be images or both be videos.")
     validate_overrides(overrides)
     validate_remux_rotation(rotation)
@@ -285,86 +316,151 @@ def transform(
             raise MediaError("--rotate requires exactly one video stream.")
         validated_stream_rotation(source_videos[0])
         validate_display_matrix(source_videos[0])
-    temporary = temporary_output(output)
-    baseline: AtomBaseline | None = None
+    return source, target
+
+
+def copy_transform_without_ffmpeg(
+    source: Path,
+    output: Path,
+    temporary: Path,
+    *,
+    mode: str,
+    overrides: Overrides,
+    rotation: int | None,
+    layout: Mp4Layout | None,
+) -> bool:
+    if layout is None:
+        return False
+    same_extension = source.suffix.lower() == output.suffix.lower()
+    unchanged_metadata = not overrides.requested
+    if (
+        mode == "remux"
+        and rotation is not None
+        and unchanged_metadata
+        and layout.faststart is True
+        and same_extension
+    ):
+        shutil.copyfile(source, temporary)
+        set_display_rotation_matrix(temporary, rotation)
+        print("Rotation metadata updated without re-encoding.")
+        return True
+    if (
+        mode == "remux"
+        and rotation is None
+        and unchanged_metadata
+        and layout.faststart is True
+        and same_extension
+    ):
+        print("Remux skipped: source is already faststart.")
+        shutil.copyfile(source, temporary)
+        return True
+    qt_faststart = shutil.which("qt-faststart")
+    if (
+        mode == "remux"
+        and rotation is None
+        and unchanged_metadata
+        and layout.faststart is False
+        and source.suffix.lower() == ".mp4"
+        and output.suffix.lower() == ".mp4"
+        and qt_faststart is not None
+    ):
+        run([qt_faststart, str(source), str(temporary)])
+        probe(temporary)
+        print("Faststart relocation complete.")
+        return True
+    return False
+
+
+def ffmpeg_transform(
+    source: Path,
+    temporary: Path,
+    *,
+    mode: str,
+    overrides: Overrides,
+    max_long_edge: int | None,
+    rotation: int | None,
+    xiaomi: bool,
+) -> tuple[int, int] | None:
+    if xiaomi:
+        require_tool("mp4extract")
+        require_tool("mp4edit")
+    duration_seconds: float | None = None
     expected_dimensions: tuple[int, int] | None = None
+    if mode == "remux":
+        arguments = remux_arguments(source, temporary, rotation)
+    elif mode == "hevc":
+        source_probe = probe(source)
+        duration_seconds = numeric_time(source_probe.get("format", {}).get("duration"))
+        if max_long_edge is not None and max_long_edge < 2:
+            raise MediaError("--maxlongedge must be at least 2 pixels.")
+        source_stream = video_stream(source_probe)
+        assert source_stream is not None
+        expected_dimensions = expected_hevc_dimensions(source_stream, max_long_edge)
+        assert_hevc_supported(source_probe, max_long_edge=max_long_edge)
+        arguments = hevc_arguments(
+            source,
+            temporary,
+            max_long_edge,
+            source_stream=source_stream,
+        )
+    else:
+        raise MediaError(f"Unknown transform mode: {mode}")
+    ffmpeg_run(
+        arguments,
+        label="Encoding" if mode == "hevc" else "Remuxing",
+        duration_seconds=duration_seconds,
+        show_eta=mode == "hevc",
+    )
+    probe(temporary)
+    copy_metadata_with_exiftool(source, temporary)
+    baseline = restore_xiaomi_atoms(source, temporary) if xiaomi else None
+    apply_overrides(temporary, overrides, direct_edit=False)
+    if baseline is not None:
+        verify_final_atoms(source, temporary, baseline, overrides)
+    return expected_dimensions
+
+
+def transform(
+    source_value: str | Path,
+    output_value: str | Path,
+    *,
+    mode: str,
+    overrides: Overrides,
+    force: bool,
+    max_long_edge: int | None = None,
+    rotation: int | None = None,
+) -> None:
+    source, target = validate_transform_request(
+        source_value,
+        output_value,
+        mode=mode,
+        overrides=overrides,
+        force=force,
+        rotation=rotation,
+    )
+    output = target.path
+    temporary = temporary_output(output)
     try:
         layout = mp4_layout(source) if source.suffix.lower() in VIDEO_EXTENSIONS else None
         xiaomi = bool(layout and detects_xiaomi(source, layout))
-        rotation_only = (
-            mode == "remux"
-            and rotation is not None
-            and not overrides.requested
-            and layout is not None
-            and layout.faststart is True
-            and source.suffix.lower() == output.suffix.lower()
+        copied = copy_transform_without_ffmpeg(
+            source,
+            output,
+            temporary,
+            mode=mode,
+            overrides=overrides,
+            rotation=rotation,
+            layout=layout,
         )
-        skip = (
-            mode == "remux" and layout is not None and layout.faststart is True
-            and source.suffix.lower() == output.suffix.lower() and not overrides.requested
-            and rotation is None
+        expected_dimensions = None if copied else ffmpeg_transform(
+            source,
+            temporary,
+            mode=mode,
+            overrides=overrides,
+            max_long_edge=max_long_edge,
+            rotation=rotation,
+            xiaomi=xiaomi,
         )
-        qt_faststart = shutil.which("qt-faststart")
-        relocate_faststart = (
-            mode == "remux"
-            and layout is not None
-            and layout.faststart is False
-            and source.suffix.lower() == ".mp4"
-            and output.suffix.lower() == ".mp4"
-            and not overrides.requested
-            and rotation is None
-            and qt_faststart is not None
-        )
-        if rotation_only:
-            shutil.copyfile(source, temporary)
-            assert rotation is not None
-            set_display_rotation_matrix(temporary, rotation)
-            print("Rotation metadata updated without re-encoding.")
-        elif skip:
-            print("Remux skipped: source is already faststart.")
-            shutil.copyfile(source, temporary)
-        elif relocate_faststart:
-            assert qt_faststart is not None
-            run([qt_faststart, str(source), str(temporary)])
-            probe(temporary)
-            print("Faststart relocation complete.")
-        else:
-            if xiaomi:
-                require_tool("mp4extract")
-                require_tool("mp4edit")
-            duration_seconds: float | None = None
-            if mode == "remux":
-                arguments = remux_arguments(source, temporary, rotation)
-            elif mode == "hevc":
-                source_probe = probe(source)
-                duration_seconds = numeric_time(source_probe.get("format", {}).get("duration"))
-                if max_long_edge is not None and max_long_edge < 2:
-                    raise MediaError("--maxlongedge must be at least 2 pixels.")
-                source_stream = video_stream(source_probe)
-                assert source_stream is not None
-                expected_dimensions = expected_hevc_dimensions(source_stream, max_long_edge)
-                assert_hevc_supported(source_probe, max_long_edge=max_long_edge)
-                arguments = hevc_arguments(
-                    source,
-                    temporary,
-                    max_long_edge,
-                    source_stream=source_stream,
-                )
-            else:
-                raise MediaError(f"Unknown transform mode: {mode}")
-            ffmpeg_run(
-                arguments,
-                label="Encoding" if mode == "hevc" else "Remuxing",
-                duration_seconds=duration_seconds,
-                show_eta=mode == "hevc",
-            )
-            probe(temporary)
-            copy_metadata_with_exiftool(source, temporary)
-            if xiaomi:
-                baseline = restore_xiaomi_atoms(source, temporary)
-            apply_overrides(temporary, overrides, direct_edit=False)
-            if baseline:
-                verify_final_atoms(source, temporary, baseline, overrides)
         verify_files(
             source,
             temporary,
@@ -441,6 +537,27 @@ def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
         raise
 
 
+def rollback_edit_backups(backups: Sequence[tuple[Path, Path]]) -> list[str]:
+    errors: list[str] = []
+    for path, backup in reversed(backups):
+        try:
+            os.replace(backup, path)
+        except OSError as error:
+            errors.append(f"{path}: {error}")
+    return errors
+
+
+def remove_edit_backups(backups: Sequence[tuple[Path, Path]]) -> None:
+    for _, backup in backups:
+        try:
+            backup.unlink(missing_ok=True)
+        except OSError as error:
+            print(
+                f"Warning: could not remove edit backup {backup}: {error}",
+                file=sys.stderr,
+            )
+
+
 def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
     backups: list[tuple[Path, Path]] = []
     try:
@@ -452,12 +569,7 @@ def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
             backups.append((item.path, backup))
             os.replace(item.temporary, item.path)
     except BaseException as error:
-        rollback_errors: list[str] = []
-        for path, backup in reversed(backups):
-            try:
-                os.replace(backup, path)
-            except OSError as rollback_error:
-                rollback_errors.append(f"{path}: {rollback_error}")
+        rollback_errors = rollback_edit_backups(backups)
         if rollback_errors:
             raise MediaError(
                 f"Edit publication failed: {error}\nRollback also failed:\n  - "
@@ -469,11 +581,7 @@ def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
             raise
         raise MediaError(f"Edit publication failed: {error}") from error
     else:
-        for _, backup in backups:
-            try:
-                backup.unlink(missing_ok=True)
-            except OSError as error:
-                print(f"Warning: could not remove edit backup {backup}: {error}", file=sys.stderr)
+        remove_edit_backups(backups)
     finally:
         for item in prepared:
             item.temporary.unlink(missing_ok=True)
@@ -513,46 +621,82 @@ def edit_directory(directory_value: str | Path, overrides: Overrides) -> None:
         print(f"Updated: {item.path}")
 
 
-def inspect_file(path_value: str | Path, *, show_all: bool, validate: bool) -> None:
-    path = require_file(path_value)
-    kind, data = media_kind(path), probe(path)
-    print(f"File: {path}\nType: {kind}\nSize: {path.stat().st_size} bytes")
-    if path.suffix.lower() in VIDEO_EXTENSIONS:
-        layout = mp4_layout(path)
-        status = "not applicable (fragmented)" if layout.fragmented else "yes" if layout.faststart else "no"
-        print("Boxes: " + " -> ".join(box.kind for box in layout.top_level))
-        print(f"Fragmented: {'yes' if layout.fragmented else 'no'}")
-        print(f"Faststart: {status}")
-        print(f"Xiaomi/Android atoms: {'yes' if detects_xiaomi(path, layout) else 'no'}")
+def print_mp4_inspection(path: Path) -> None:
+    layout = mp4_layout(path)
+    if layout.fragmented:
+        faststart = "not applicable (fragmented)"
+    else:
+        faststart = "yes" if layout.faststart else "no"
+    print("Boxes: " + " -> ".join(box.kind for box in layout.top_level))
+    print(f"Fragmented: {'yes' if layout.fragmented else 'no'}")
+    print(f"Faststart: {faststart}")
+    print(f"Xiaomi/Android atoms: {'yes' if detects_xiaomi(path, layout) else 'no'}")
+
+
+def print_format_inspection(data: dict[str, Any]) -> None:
     format_data = data.get("format", {})
     if format_data.get("duration") is not None:
         print(f"Duration: {format_data['duration']} s")
     if format_data.get("bit_rate") is not None:
         print(f"Bitrate: {format_data['bit_rate']} bit/s")
-    for stream in data.get("streams", []):
-        details = [f"stream {stream.get('index', '?')}", stream.get("codec_type", "unknown"), stream.get("codec_name", "unknown")]
-        if stream.get("codec_type") == "video":
-            width, height = effective_dimensions(stream)
-            details.extend([
-                f"stored={stream.get('width')}x{stream.get('height')}", f"display={width}x{height}",
-                f"rotation={stream_rotation(stream):g}", f"pix_fmt={stream.get('pix_fmt', 'unknown')}",
-                f"fps={stream.get('avg_frame_rate', 'unknown')}",
-                "color=" + "/".join(str(stream.get(field, "unknown")) for field in COLOR_FIELDS),
-            ])
-        elif stream.get("codec_type") == "audio":
-            details.extend([f"rate={stream.get('sample_rate', 'unknown')}", f"channels={stream.get('channels', 'unknown')}"])
-        if stream.get("bit_rate") is not None:
-            details.append(f"bitrate={stream['bit_rate']}")
-        print("Stream: " + ", ".join(details))
+
+
+def inspection_stream_details(stream: dict[str, Any]) -> list[str]:
+    details = [
+        f"stream {stream.get('index', '?')}",
+        stream.get("codec_type", "unknown"),
+        stream.get("codec_name", "unknown"),
+    ]
+    if stream.get("codec_type") == "video":
+        width, height = effective_dimensions(stream)
+        details.extend([
+            f"stored={stream.get('width')}x{stream.get('height')}",
+            f"display={width}x{height}",
+            f"rotation={stream_rotation(stream):g}",
+            f"pix_fmt={stream.get('pix_fmt', 'unknown')}",
+            f"fps={stream.get('avg_frame_rate', 'unknown')}",
+            "color=" + "/".join(
+                str(stream.get(field, "unknown")) for field in COLOR_FIELDS
+            ),
+        ])
+    elif stream.get("codec_type") == "audio":
+        details.extend([
+            f"rate={stream.get('sample_rate', 'unknown')}",
+            f"channels={stream.get('channels', 'unknown')}",
+        ])
+    if stream.get("bit_rate") is not None:
+        details.append(f"bitrate={stream['bit_rate']}")
+    return details
+
+
+def inspect_with_exiftool(path: Path, *, show_all: bool, validate: bool) -> None:
     exiftool = require_tool("exiftool")
     print("\nMetadata:", flush=True)
-    command = [exiftool, "-a", "-G1", "-s", "-api", "QuickTimeUTC=1", "-api", "LargeFileSupport=1"]
+    command = [
+        exiftool, "-a", "-G1", "-s", "-api", "QuickTimeUTC=1",
+        "-api", "LargeFileSupport=1",
+    ]
     if not show_all:
         command.extend(["-n", *IMPORTANT_TAGS])
     run([*command, str(path)], capture=False)
     if validate:
         print("\nValidation:", flush=True)
-        run([exiftool, "-validate", "-warning", "-error", "-a", "-G1", "-s", "-api", "LargeFileSupport=1", str(path)], capture=False)
+        run([
+            exiftool, "-validate", "-warning", "-error", "-a", "-G1", "-s",
+            "-api", "LargeFileSupport=1", str(path),
+        ], capture=False)
+
+
+def inspect_file(path_value: str | Path, *, show_all: bool, validate: bool) -> None:
+    path = require_file(path_value)
+    kind, data = media_kind(path), probe(path)
+    print(f"File: {path}\nType: {kind}\nSize: {path.stat().st_size} bytes")
+    if path.suffix.lower() in VIDEO_EXTENSIONS:
+        print_mp4_inspection(path)
+    print_format_inspection(data)
+    for stream in data.get("streams", []):
+        print("Stream: " + ", ".join(inspection_stream_details(stream)))
+    inspect_with_exiftool(path, show_all=show_all, validate=validate)
 
 
 def show_gps(path_value: str | Path) -> None:
@@ -586,44 +730,64 @@ def validation_files(path_value: str | Path) -> list[Path]:
     )
 
 
-def validate_archive(path_value: str | Path = ".") -> int:
-    files = validation_files(path_value)
-    if not files:
-        print("No supported media files found.")
-        print("\nScanned: 0 file(s)")
-        print("Failed: 0 file(s)")
-        return 1
-    require_tool("exiftool")
-    failed: list[Path] = []
-    for path in files:
-        errors: list[str] = []
-        try:
-            if not has_valid_gps(exif_json(path)):
-                errors.append("missing or invalid GPS coordinates")
-        except MediaError as error:
-            errors.append(str(error))
-        if not has_filename_timestamp(path):
-            errors.append("name has no valid YYYYMMDD_HHMMSS timestamp")
-        if path.suffix.lower() in VIDEO_EXTENSIONS:
-            try:
-                faststart = mp4_layout(path).faststart
-            except MediaError as error:
-                errors.append(str(error))
-            else:
-                if faststart is not True:
-                    errors.append("video is not faststart")
-        if errors:
-            failed.append(path)
-            print(f"FAILED: {path}")
-            for error in errors:
-                print(f"  - {error}")
-        else:
-            print(f"OK: {path}")
+def archive_gps_errors(path: Path) -> list[str]:
+    try:
+        if not has_valid_gps(exif_json(path)):
+            return ["missing or invalid GPS coordinates"]
+    except MediaError as error:
+        return [str(error)]
+    return []
 
+
+def archive_video_errors(path: Path) -> list[str]:
+    if path.suffix.lower() not in VIDEO_EXTENSIONS:
+        return []
+    try:
+        faststart = mp4_layout(path).faststart
+    except MediaError as error:
+        return [str(error)]
+    if faststart is not True:
+        return ["video is not faststart"]
+    return []
+
+
+def archive_file_errors(path: Path) -> list[str]:
+    errors = archive_gps_errors(path)
+    if not has_filename_timestamp(path):
+        errors.append("name has no valid YYYYMMDD_HHMMSS timestamp")
+    errors.extend(archive_video_errors(path))
+    return errors
+
+
+def print_archive_result(path: Path, errors: Sequence[str]) -> bool:
+    if not errors:
+        print(f"OK: {path}")
+        return True
+    print(f"FAILED: {path}")
+    for error in errors:
+        print(f"  - {error}")
+    return False
+
+
+def print_archive_summary(files: Sequence[Path], failed: Sequence[Path]) -> None:
     print(f"\nScanned: {len(files)} file(s)")
     print(f"Failed: {len(failed)} file(s)")
     if failed:
         print("Failed files:")
         for path in failed:
             print(f"  {path}")
+
+
+def validate_archive(path_value: str | Path = ".") -> int:
+    files = validation_files(path_value)
+    if not files:
+        print("No supported media files found.")
+        print_archive_summary(files, ())
+        return 1
+    require_tool("exiftool")
+    failed: list[Path] = []
+    for path in files:
+        if not print_archive_result(path, archive_file_errors(path)):
+            failed.append(path)
+    print_archive_summary(files, failed)
     return 1 if failed else 0
