@@ -88,7 +88,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments and arguments[0] in COMMAND_NAMES:
         return command_main(arguments)
     from . import short
-    return short.main(arguments)
+    short.main(arguments)
+    return 0
 
 
 def entrypoint() -> int:

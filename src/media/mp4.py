@@ -9,13 +9,13 @@ import os
 from pathlib import Path
 import re
 import struct
-from typing import Any, Sequence
+from typing import Any, BinaryIO, Sequence
 
 from .core import VIDEO_EXTENSIONS, MediaError
 
 XIAOMI_PREFIXES = (b"com.android.", b"com.xiaomi.", b"xiaomi.")
-
 REMUX_ROTATIONS = (0, -90, 90, 180)
+MALFORMED_DISPLAY_MATRIX = "Malformed video display matrix metadata."
 
 
 @dataclass(frozen=True)
@@ -52,6 +52,28 @@ class Mp4Layout:
         return None if moov is None or mdat is None else moov.offset < mdat.offset
 
 
+def read_box(stream: BinaryIO, path: Path, position: int, limit: int) -> Box:
+    if limit - position < 8:
+        raise MediaError(f"Truncated MP4 box header at byte {position}: {path}")
+    stream.seek(position)
+    header = stream.read(16)
+    size32, kind_bytes = struct.unpack(">I4s", header[:8])
+    header_size = 8
+    if size32 == 1:
+        if len(header) < 16:
+            raise MediaError(f"Truncated extended MP4 box at byte {position}: {path}")
+        size = struct.unpack(">Q", header[8:16])[0]
+        header_size = 16
+    elif size32 == 0:
+        size = limit - position
+    else:
+        size = size32
+    if size < header_size or position + size > limit:
+        kind = kind_bytes.decode("latin-1")
+        raise MediaError(f"Invalid {kind!r} box at byte {position} with size {size}: {path}")
+    return Box(kind_bytes.decode("latin-1"), position, size, header_size)
+
+
 def read_boxes(path: Path, start: int = 0, end: int | None = None) -> tuple[Box, ...]:
     file_size = path.stat().st_size
     limit = file_size if end is None else end
@@ -61,26 +83,9 @@ def read_boxes(path: Path, start: int = 0, end: int | None = None) -> tuple[Box,
     position = start
     with path.open("rb") as stream:
         while position < limit:
-            if limit - position < 8:
-                raise MediaError(f"Truncated MP4 box header at byte {position}: {path}")
-            stream.seek(position)
-            header = stream.read(16)
-            size32, kind_bytes = struct.unpack(">I4s", header[:8])
-            header_size = 8
-            if size32 == 1:
-                if len(header) < 16:
-                    raise MediaError(f"Truncated extended MP4 box at byte {position}: {path}")
-                size = struct.unpack(">Q", header[8:16])[0]
-                header_size = 16
-            elif size32 == 0:
-                size = limit - position
-            else:
-                size = size32
-            if size < header_size or position + size > limit:
-                kind = kind_bytes.decode("latin-1")
-                raise MediaError(f"Invalid {kind!r} box at byte {position} with size {size}: {path}")
-            boxes.append(Box(kind_bytes.decode("latin-1"), position, size, header_size))
-            position += size
+            box = read_box(stream, path, position, limit)
+            boxes.append(box)
+            position = box.end
     return tuple(boxes)
 
 
@@ -225,26 +230,29 @@ def display_matrix_variants(
     return frozenset(variants)
 
 
-def display_matrix_values(stream: dict[str, Any]) -> tuple[int, ...] | None:
-    matrices: list[tuple[int, ...]] = []
-    for side_data in stream.get("side_data_list", []):
-        if str(side_data.get("side_data_type", "")).lower() != "display matrix":
+def parse_display_matrix(value: Any) -> tuple[int, ...]:
+    if not isinstance(value, str):
+        raise MediaError(MALFORMED_DISPLAY_MATRIX)
+    matrix: list[int] = []
+    for line in value.splitlines():
+        _, separator, row = line.partition(":")
+        if not separator:
             continue
-        value = side_data.get("displaymatrix")
-        if not isinstance(value, str):
-            raise MediaError("Malformed video display matrix metadata.")
-        matrix: list[int] = []
-        for line in value.splitlines():
-            _, separator, row = line.partition(":")
-            if not separator:
-                continue
-            numbers = re.findall(r"-?\d+", row)
-            if len(numbers) != 3:
-                raise MediaError("Malformed video display matrix metadata.")
-            matrix.extend(int(number) for number in numbers)
-        if len(matrix) != 9:
-            raise MediaError("Malformed video display matrix metadata.")
-        matrices.append(tuple(matrix))
+        numbers = re.findall(r"-?\d+", row)
+        if len(numbers) != 3:
+            raise MediaError(MALFORMED_DISPLAY_MATRIX)
+        matrix.extend(int(number) for number in numbers)
+    if len(matrix) != 9:
+        raise MediaError(MALFORMED_DISPLAY_MATRIX)
+    return tuple(matrix)
+
+
+def display_matrix_values(stream: dict[str, Any]) -> tuple[int, ...] | None:
+    matrices = [
+        parse_display_matrix(side_data.get("displaymatrix"))
+        for side_data in stream.get("side_data_list", [])
+        if str(side_data.get("side_data_type", "")).lower() == "display matrix"
+    ]
     if len(matrices) > 1:
         raise MediaError("Multiple video display matrices are not supported.")
     return matrices[0] if matrices else None

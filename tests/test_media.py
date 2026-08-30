@@ -1593,7 +1593,7 @@ class ShortInterfaceTests(unittest.TestCase):
         self.assertEqual(short_args.tag, ["one", "two"])
 
     def test_media_dispatches_script_style_arguments(self) -> None:
-        with mock.patch.object(SHORT, "main", return_value=0) as short_main:
+        with mock.patch.object(SHORT, "main") as short_main:
             self.assertEqual(MEDIA.main(["image.jpg", "-t", "context/friends"]), 0)
         short_main.assert_called_once_with(["image.jpg", "-t", "context/friends"])
 
@@ -1602,20 +1602,21 @@ class ShortInterfaceTests(unittest.TestCase):
         with self.assertRaises(CORE.MediaError):
             METADATA.validate_overrides(METADATA.Overrides(gps=""))
         with mock.patch.object(SHORT, "edit_file") as edit_file:
-            self.assertEqual(SHORT.main(["image.jpg", "--gps", ""]), 0)
+            SHORT.main(["image.jpg", "--gps", ""])
         edit_file.assert_called_once_with(
             "image.jpg", METADATA.Overrides(gps="")
         )
 
     def test_no_file_edits_current_directory(self) -> None:
         overrides = METADATA.Overrides(gps="51.5,12.25", tagadd=["context/friends"])
-        with mock.patch.object(SHORT.Path, "cwd", return_value=Path("/tmp/example")):
-            with mock.patch.object(SHORT, "edit_directory") as edit_directory:
-                self.assertEqual(
-                    SHORT.main(["-g", "51.5,12.25", "-t", "context/friends"]),
-                    0,
-                )
-        edit_directory.assert_called_once_with(Path("/tmp/example"), overrides)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            with (
+                mock.patch.object(SHORT.Path, "cwd", return_value=directory),
+                mock.patch.object(SHORT, "edit_directory") as edit_directory,
+            ):
+                SHORT.main(["-g", "51.5,12.25", "-t", "context/friends"])
+        edit_directory.assert_called_once_with(directory, overrides)
 
     def test_directory_edit_uses_supported_files_without_recursing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
