@@ -6,7 +6,9 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import __version__, cli
+from . import __version__
+from .metadata import Overrides
+from .operations import edit_directory, edit_file, inspect_file, metadata_copy
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -49,26 +51,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.copy_meta:
         if editing:
             parser.error("--copy-meta cannot be combined with metadata changes")
-        return cli.main(("metadatacopy", *args.copy_meta))
+        metadata_copy(*args.copy_meta)
+        return 0
     if args.file is None:
         if not editing:
             parser.error("provide a file or metadata changes for the current directory")
-        overrides = cli.Overrides(
+        overrides = Overrides(
             gps=args.gps,
             date=args.date,
             tagsreplace=args.tag if args.tag_mode == "replace" else [],
             tagadd=args.tag if args.tag_mode != "replace" else [],
         )
-        cli.edit_directory(Path.cwd(), overrides)
+        edit_directory(Path.cwd(), overrides)
         return 0
     if not editing:
-        return cli.main(("inspect", args.file))
-    command = ["edit", args.file]
-    if args.gps is not None:
-        command.extend(("--gps", args.gps))
-    if args.date is not None:
-        command.extend(("--date", args.date))
-    tag_option = "--tagsreplace" if args.tag_mode == "replace" else "--tagadd"
-    for tag in args.tag:
-        command.extend((tag_option, tag))
-    return cli.main(command)
+        inspect_file(args.file, show_all=False, validate=False)
+        return 0
+    edit_file(
+        args.file,
+        Overrides(
+            gps=args.gps,
+            date=args.date,
+            tagsreplace=args.tag if args.tag_mode == "replace" else [],
+            tagadd=args.tag if args.tag_mode != "replace" else [],
+        ),
+    )
+    return 0

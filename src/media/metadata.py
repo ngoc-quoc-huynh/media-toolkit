@@ -1,0 +1,537 @@
+"""ExifTool metadata operations and exact Xiaomi atom restoration."""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+import filecmp
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import tempfile
+from typing import Any, Iterable
+
+from .core import MediaError, media_kind, require_tool, run
+from .mp4 import Box, box_hash, direct_boxes, mp4_layout
+
+VIDEO_GPS_TAGS = (
+    "ItemList:GPSCoordinates",
+    "Keys:GPSCoordinates",
+    "UserData:GPSCoordinates",
+    "UserData:LocationInformation",
+)
+IMAGE_DATE_TAGS = (
+    "ExifIFD:DateTimeOriginal",
+    "ExifIFD:CreateDate",
+    "XMP-exif:DateTimeOriginal",
+    "XMP-xmp:CreateDate",
+    "XMP-photoshop:DateCreated",
+)
+IMPORTANT_TAGS = (
+    "-FileType", "-MIMEType", "-GPS:GPSLatitude", "-GPS:GPSLatitudeRef",
+    "-GPS:GPSLongitude", "-GPS:GPSLongitudeRef", "-Composite:GPSLatitude",
+    "-Composite:GPSLongitude", "-XMP-exif:GPSLatitude",
+    "-XMP-exif:GPSLongitude", "-ItemList:GPSCoordinates",
+    "-Keys:GPSCoordinates", "-UserData:GPSCoordinates",
+    "-UserData:LocationInformation", "-DateTimeOriginal", "-EXIF:CreateDate",
+    "-XMP-xmp:CreateDate", "-XMP-photoshop:DateCreated",
+    "-QuickTime:CreateDate", "-TrackCreateDate",
+    "-MediaCreateDate", "-Keys:CreationDate", "-Make", "-Model",
+    "-Android*", "-Xiaomi*", "-VideoFileType", "-XMP-digiKam:TagsList",
+    "-PreviewImage",
+)
+
+
+@dataclass
+class Overrides:
+    gps: str | None = None
+    date: str | None = None
+    tagadd: list[str] = field(default_factory=list)
+    tagremove: list[str] = field(default_factory=list)
+    tagsreplace: list[str] = field(default_factory=list)
+
+    @property
+    def requested(self) -> bool:
+        return bool(
+            self.gps is not None
+            or self.date is not None
+            or self.tagadd
+            or self.tagremove
+            or self.tagsreplace
+        )
+
+
+@dataclass(frozen=True)
+class AtomBaseline:
+    hashes: dict[str, str]
+    gps_groups: frozenset[str]
+    has_keys_creation_date: bool
+
+
+def exif_json(
+    path: Path,
+    tags: Iterable[str] = IMPORTANT_TAGS,
+    *,
+    numeric: bool = True,
+    binary: bool = False,
+) -> dict[str, Any]:
+    command = [
+        require_tool("exiftool"), "-j", "-a", "-G1", "-s", "-api", "QuickTimeUTC=1",
+        "-api", "LargeFileSupport=1",
+    ]
+    if numeric:
+        command.append("-n")
+    if binary:
+        command.append("-b")
+    command.extend(tags)
+    command.append(str(path))
+    try:
+        values = json.loads(run(command).stdout)
+    except json.JSONDecodeError as error:
+        raise MediaError(f"ExifTool returned invalid JSON for {path}: {error}") from error
+    return values[0] if values else {}
+
+
+def normalize_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    return [str(item) for item in (value if isinstance(value, list) else [value])]
+
+
+def current_tags(metadata: dict[str, Any]) -> list[str]:
+    return normalize_list(metadata.get("XMP-digiKam:TagsList"))
+
+
+def gps_value(metadata: dict[str, Any]) -> tuple[float, float] | None:
+    pairs = (
+        ("Composite:GPSLatitude", "Composite:GPSLongitude", None, None),
+        ("XMP-exif:GPSLatitude", "XMP-exif:GPSLongitude", None, None),
+        ("GPS:GPSLatitude", "GPS:GPSLongitude", "GPS:GPSLatitudeRef", "GPS:GPSLongitudeRef"),
+    )
+    for latitude_key, longitude_key, latitude_ref_key, longitude_ref_key in pairs:
+        latitude = metadata.get(latitude_key)
+        longitude = metadata.get(longitude_key)
+        if latitude is None or longitude is None:
+            continue
+        try:
+            result = float(latitude), float(longitude)
+        except (TypeError, ValueError):
+            continue
+        if latitude_ref_key and str(metadata.get(latitude_ref_key, "")).upper() == "S":
+            result = -abs(result[0]), result[1]
+        if longitude_ref_key and str(metadata.get(longitude_ref_key, "")).upper() == "W":
+            result = result[0], -abs(result[1])
+        return result
+    return None
+
+
+def has_valid_gps(metadata: dict[str, Any]) -> bool:
+    value = gps_value(metadata)
+    return bool(
+        value is not None
+        and all(math.isfinite(coordinate) for coordinate in value)
+        and -90 <= value[0] <= 90
+        and -180 <= value[1] <= 180
+    )
+
+
+def gps_groups(metadata: dict[str, Any]) -> frozenset[str]:
+    return frozenset(tag for tag in VIDEO_GPS_TAGS if tag in metadata)
+
+
+def gps_representations(metadata: dict[str, Any], kind: str) -> frozenset[str]:
+    if kind == "video":
+        return gps_groups(metadata)
+    representations: set[str] = set()
+    if "GPS:GPSLatitude" in metadata and "GPS:GPSLongitude" in metadata:
+        representations.add("EXIF")
+    if "XMP-exif:GPSLatitude" in metadata and "XMP-exif:GPSLongitude" in metadata:
+        representations.add("XMP-exif")
+    return frozenset(representations)
+
+
+def expected_gps_representations(
+    metadata: dict[str, Any], kind: str, overrides: Overrides
+) -> frozenset[str]:
+    existing = gps_representations(metadata, kind)
+    if overrides.gps is None:
+        return existing
+    if existing:
+        return existing
+    return frozenset({"EXIF" if kind == "image" else "Keys:GPSCoordinates"})
+
+
+def image_date_values(metadata: dict[str, Any]) -> dict[str, str]:
+    return {key: str(metadata[key]) for key in IMAGE_DATE_TAGS if key in metadata}
+
+
+def image_gps_values(metadata: dict[str, Any]) -> dict[str, tuple[float, float]]:
+    values: dict[str, tuple[float, float]] = {}
+    if "GPS:GPSLatitude" in metadata and "GPS:GPSLongitude" in metadata:
+        try:
+            latitude = float(metadata["GPS:GPSLatitude"])
+            longitude = float(metadata["GPS:GPSLongitude"])
+        except (TypeError, ValueError):
+            pass
+        else:
+            if str(metadata.get("GPS:GPSLatitudeRef", "")).upper() == "S":
+                latitude = -abs(latitude)
+            if str(metadata.get("GPS:GPSLongitudeRef", "")).upper() == "W":
+                longitude = -abs(longitude)
+            values["EXIF"] = (latitude, longitude)
+    if "XMP-exif:GPSLatitude" in metadata and "XMP-exif:GPSLongitude" in metadata:
+        try:
+            values["XMP-exif"] = (
+                float(metadata["XMP-exif:GPSLatitude"]),
+                float(metadata["XMP-exif:GPSLongitude"]),
+            )
+        except (TypeError, ValueError):
+            pass
+    return values
+
+
+def is_xiaomi_metadata_key(key: str) -> bool:
+    return "Android" in key or "Xiaomi" in key or key.endswith(":VideoFileType")
+
+
+def xiaomi_metadata_values(path: Path, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
+    keys = [key for key in (metadata or exif_json(path)) if is_xiaomi_metadata_key(key)]
+    if not keys:
+        return {}
+    values = exif_json(path, (f"-{key}" for key in keys), binary=True)
+    return {key: values.get(key) for key in keys}
+
+
+def parse_gps(value: str) -> tuple[str, str]:
+    parts = [part.strip() for part in value.split(",")]
+    if len(parts) != 2 or not all(parts):
+        raise MediaError('GPS must use "latitude,longitude".')
+    try:
+        latitude, longitude = map(Decimal, parts)
+    except InvalidOperation as error:
+        raise MediaError(f"Invalid GPS coordinates: {value}") from error
+    if not latitude.is_finite() or not longitude.is_finite():
+        raise MediaError(f"Invalid GPS coordinates: {value}")
+    if not Decimal("-90") <= latitude <= Decimal("90"):
+        raise MediaError("Latitude must be between -90 and 90.")
+    if not Decimal("-180") <= longitude <= Decimal("180"):
+        raise MediaError("Longitude must be between -180 and 180.")
+    canonical = lambda number: "0" if number == 0 else format(number, "f")
+    return canonical(latitude), canonical(longitude)
+
+
+def parse_date(value: str) -> str:
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?", value):
+        raise MediaError("Date must use YYYY-MM-DD or YYYY-MM-DD HH:MM.")
+    try:
+        parsed = dt.datetime.fromisoformat(
+            value if " " in value else f"{value} 00:00"
+        )
+    except ValueError as error:
+        raise MediaError(f"Invalid date: {value}") from error
+    expected = parsed.isoformat(sep=" ", timespec="minutes")
+    if expected != (value if " " in value else f"{value} 00:00"):
+        raise MediaError(f"Invalid date: {value}")
+    return value
+
+
+def exif_capture_date(value: str) -> str:
+    date, separator, capture_time = parse_date(value).partition(" ")
+    return f"{date.replace('-', ':')} {capture_time if separator else '12:00'}:00"
+
+
+def validate_tags(values: Iterable[str]) -> list[str]:
+    result: list[str] = []
+    for value in values:
+        tag = value.strip()
+        if not tag:
+            raise MediaError("Tags must not be empty.")
+        if tag not in result:
+            result.append(tag)
+    return result
+
+
+def apply_tag_changes(existing: list[str], overrides: Overrides) -> list[str]:
+    if overrides.tagsreplace:
+        return validate_tags(overrides.tagsreplace)
+    values = list(existing)
+    for tag in validate_tags(overrides.tagremove):
+        values = [item for item in values if item != tag]
+    for tag in validate_tags(overrides.tagadd):
+        if tag not in values:
+            values.append(tag)
+    return values
+
+
+def validate_overrides(overrides: Overrides) -> None:
+    if overrides.tagsreplace and (overrides.tagadd or overrides.tagremove):
+        raise MediaError("--tagsreplace cannot be combined with --tagadd or --tagremove.")
+    if overrides.gps is not None:
+        parse_gps(overrides.gps)
+    if overrides.date is not None:
+        parse_date(overrides.date)
+    validate_tags(overrides.tagadd)
+    validate_tags(overrides.tagremove)
+    validate_tags(overrides.tagsreplace)
+
+
+def replace_location_coordinates(value: str, latitude: str, longitude: str) -> str:
+    if not re.search(r"\bLat=[^ ]+", value) or not re.search(r"\bLon=[^ ]+", value):
+        raise MediaError("Could not safely update UserData:LocationInformation.")
+    value = re.sub(r"\bLat=[^ ]+", f"Lat={latitude}", value, count=1)
+    return re.sub(r"\bLon=[^ ]+", f"Lon={longitude}", value, count=1)
+
+
+def exif_write_base(path: Path, direct_edit: bool) -> list[str]:
+    return [
+        require_tool("exiftool"),
+        "-overwrite_original_in_place" if direct_edit else "-overwrite_original",
+        "-P", "-api", "LargeFileSupport=1",
+    ]
+
+
+def apply_overrides(path: Path, overrides: Overrides, *, direct_edit: bool) -> None:
+    validate_overrides(overrides)
+    if not overrides.requested:
+        return
+    kind = media_kind(path)
+    before = exif_json(path)
+    command = exif_write_base(path, direct_edit)
+    if overrides.gps is not None:
+        latitude, longitude = parse_gps(overrides.gps)
+        if kind == "image":
+            representations = gps_representations(before, kind) or frozenset({"EXIF"})
+            if "EXIF" in representations:
+                command.extend([
+                    f"-GPSLatitude={latitude.lstrip('-')}",
+                    f"-GPSLatitudeRef={'S' if latitude.startswith('-') else 'N'}",
+                    f"-GPSLongitude={longitude.lstrip('-')}",
+                    f"-GPSLongitudeRef={'W' if longitude.startswith('-') else 'E'}",
+                ])
+            if "XMP-exif" in representations:
+                command.extend([
+                    f"-XMP-exif:GPSLatitude={latitude}",
+                    f"-XMP-exif:GPSLongitude={longitude}",
+                ])
+        else:
+            groups = gps_groups(before) or frozenset({"Keys:GPSCoordinates"})
+            for group in sorted(groups):
+                if group == "UserData:LocationInformation":
+                    readable = exif_json(path, ("-UserData:LocationInformation",), numeric=False).get(group)
+                    if not isinstance(readable, str):
+                        raise MediaError("Could not read UserData:LocationInformation.")
+                    command.append(f"-{group}={replace_location_coordinates(readable, latitude, longitude)}")
+                else:
+                    command.append(f"-{group}={latitude}, {longitude}")
+    if overrides.date is not None:
+        exif_date = exif_capture_date(overrides.date)
+        if kind == "image":
+            date_tags = image_date_values(before) or {
+                "ExifIFD:DateTimeOriginal": "",
+                "ExifIFD:CreateDate": "",
+            }
+            command.extend(f"-{tag}={exif_date}" for tag in date_tags)
+        else:
+            command.extend([
+                "-api", "QuickTimeUTC=1", f"-QuickTime:CreateDate={exif_date}Z",
+                f"-TrackCreateDate={exif_date}Z", f"-MediaCreateDate={exif_date}Z",
+            ])
+            if "Keys:CreationDate" in before:
+                command.append(f"-Keys:CreationDate={exif_date}+00:00")
+    if overrides.tagsreplace:
+        command.append("-XMP-digiKam:TagsList=")
+        command.extend(f"-XMP-digiKam:TagsList+={tag}" for tag in validate_tags(overrides.tagsreplace))
+    else:
+        command.extend(f"-XMP-digiKam:TagsList-={tag}" for tag in validate_tags(overrides.tagremove))
+        for tag in validate_tags(overrides.tagadd):
+            command.extend([f"-XMP-digiKam:TagsList-={tag}", f"-XMP-digiKam:TagsList+={tag}"])
+    command.append(str(path))
+    run(command)
+
+
+def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
+    kind = media_kind(target)
+    cleanup = exif_write_base(target, False)
+    if kind == "image":
+        cleanup.extend([
+            "-EXIF:All=", "-XMP:All=", "-IPTC:All=", "-ICC_Profile=",
+        ])
+    else:
+        cleanup.extend([
+            "-XMP:All=", "-QuickTime:CreateDate=", "-TrackCreateDate=",
+            "-MediaCreateDate=",
+            "-ItemList:GPSCoordinates=", "-Keys:GPSCoordinates=",
+            "-UserData:GPSCoordinates=", "-UserData:LocationInformation=",
+            "-Keys:CreationDate=", "-Keys:Make=", "-Keys:Model=",
+        ])
+    cleanup.append(str(target))
+    cleanup_result = run(cleanup, check=False)
+    cleanup_detail = (cleanup_result.stdout or "") + (cleanup_result.stderr or "")
+    if cleanup_result.returncode not in (0, 1) or (
+        cleanup_result.returncode == 1 and "Nothing to do" not in cleanup_detail
+    ):
+        raise MediaError(f"ExifTool metadata cleanup failed: {cleanup_detail.strip()}")
+
+    command = exif_write_base(target, False) + ["-TagsFromFile", str(source)]
+    if kind == "image":
+        command.extend([
+            "-EXIF:All", "-XMP:All", "-IPTC:All", "-ICC_Profile", "--Orientation",
+            "--ExifImageWidth", "--ExifImageHeight", "--ImageWidth", "--ImageHeight",
+            "--PixelXDimension", "--PixelYDimension",
+        ])
+    else:
+        command.extend([
+            "-XMP:All", "-QuickTime:CreateDate", "-TrackCreateDate", "-MediaCreateDate",
+            "-ItemList:GPSCoordinates", "-Keys:GPSCoordinates", "-UserData:GPSCoordinates",
+            "-UserData:LocationInformation", "-Keys:CreationDate", "-Keys:Make", "-Keys:Model",
+        ])
+    command.append(str(target))
+    result = run(command, check=False)
+    combined = (result.stdout or "") + (result.stderr or "")
+    if result.returncode not in (0, 1) or (result.returncode == 1 and "Nothing to do" not in combined):
+        raise MediaError(f"ExifTool metadata restoration failed: {combined.strip()}")
+
+
+def file_hash(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def restore_xiaomi_atoms(source: Path, target: Path) -> AtomBaseline:
+    mp4extract, mp4edit = require_tool("mp4extract"), require_tool("mp4edit")
+    source_layout, target_layout = mp4_layout(source), mp4_layout(target)
+    atoms: list[tuple[int, Box]] = []
+    for kind in ("udta", "meta"):
+        source_matches = direct_boxes(source_layout, kind)
+        target_matches = direct_boxes(target_layout, kind)
+        if len(source_matches) > 1 or len(target_matches) > 1:
+            raise MediaError(f"Multiple direct moov/{kind} boxes are not supported.")
+        if source_matches:
+            atoms.append((source_layout.moov_children.index(source_matches[0]), source_matches[0]))
+    if not atoms:
+        raise MediaError("Xiaomi metadata was detected without a restorable moov atom.")
+
+    metadata = exif_json(source)
+    hashes: dict[str, str] = {}
+    with tempfile.TemporaryDirectory(prefix="media-atoms-") as temporary:
+        work = Path(temporary)
+        atom_files: dict[str, Path] = {}
+        for _, box in atoms:
+            atom_file = work / f"source.{box.kind}"
+            run([mp4extract, f"moov/{box.kind}", str(source), str(atom_file)])
+            atom_files[box.kind] = atom_file
+            hashes[box.kind] = file_hash(atom_file)
+
+        commands: list[str] = []
+        remaining = len(target_layout.moov_children)
+        for kind in ("udta", "meta"):
+            if direct_boxes(target_layout, kind):
+                commands.extend(["--remove", f"moov/{kind}"])
+                remaining -= 1
+        inserted = 0
+        for source_position, box in sorted(atoms):
+            position = min(source_position, remaining + inserted)
+            commands.extend(["--insert", f"moov:{atom_files[box.kind]}:{position}"])
+            inserted += 1
+
+        edited = work / f"edited{target.suffix}"
+        run([mp4edit, *commands, str(target), str(edited)])
+        if not edited.is_file() or not edited.stat().st_size:
+            raise MediaError("Bento4 did not create a restored output.")
+        restored_layout = mp4_layout(edited)
+        for kind, expected_hash in hashes.items():
+            matches = direct_boxes(restored_layout, kind)
+            if len(matches) != 1:
+                raise MediaError(f"Restored output does not contain exactly one moov/{kind} box.")
+            extracted = work / f"restored.{kind}"
+            run([mp4extract, f"moov/{kind}", str(edited), str(extracted)])
+            if not filecmp.cmp(atom_files[kind], extracted, shallow=False):
+                raise MediaError(f"Restored moov/{kind} is not byte-identical to the source.")
+            if file_hash(extracted) != expected_hash:
+                raise MediaError(f"Restored moov/{kind} hash differs from the source.")
+        os.replace(edited, target)
+
+    return AtomBaseline(hashes, gps_groups(metadata), "Keys:CreationDate" in metadata)
+
+
+def verify_final_atoms(source: Path, target: Path, baseline: AtomBaseline, overrides: Overrides) -> None:
+    allowed: set[str] = set()
+    if overrides.gps is not None:
+        groups = baseline.gps_groups or frozenset({"Keys:GPSCoordinates"})
+        if any(group.startswith("Keys:") for group in groups):
+            allowed.add("meta")
+        if any(not group.startswith("Keys:") for group in groups):
+            allowed.add("udta")
+    if overrides.date is not None and baseline.has_keys_creation_date:
+        allowed.add("meta")
+    layout = mp4_layout(target)
+    for kind, expected_hash in baseline.hashes.items():
+        matches = direct_boxes(layout, kind)
+        if len(matches) != 1:
+            raise MediaError(f"Final output does not contain exactly one moov/{kind} box.")
+        if kind not in allowed and box_hash(target, matches[0]) != expected_hash:
+            raise MediaError(f"Final moov/{kind} differs without a relevant override.")
+
+    source_values = xiaomi_metadata_values(source)
+    target_values = xiaomi_metadata_values(target)
+    for key, value in source_values.items():
+        if target_values.get(key) != value:
+            raise MediaError(f"Final Xiaomi/Android metadata differs: {key}")
+
+
+def capture_date(metadata: dict[str, Any], kind: str) -> str | None:
+    keys = (
+        IMAGE_DATE_TAGS
+        if kind == "image" else ("QuickTime:CreateDate",)
+    )
+    return next((str(metadata[key]) for key in keys if key in metadata), None)
+
+
+def is_expected_capture_date(value: str | None, date: str, kind: str) -> bool:
+    expected = exif_capture_date(date)
+    if value is None or kind == "image":
+        return value is not None and value.startswith(expected)
+    match = re.fullmatch(
+        r"(\d{4}:\d{2}:\d{2} \d{2}:\d{2}:\d{2})(Z|[+-]\d{2}:\d{2})?",
+        value,
+    )
+    if match is None:
+        return False
+    parsed = dt.datetime.strptime(match.group(1), "%Y:%m:%d %H:%M:%S")
+    zone = match.group(2)
+    if zone and zone != "Z":
+        sign = 1 if zone[0] == "+" else -1
+        hours, minutes = map(int, zone[1:].split(":"))
+        parsed = parsed.replace(tzinfo=dt.timezone(sign * dt.timedelta(hours=hours, minutes=minutes)))
+    else:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    expected_utc = dt.datetime.strptime(expected, "%Y:%m:%d %H:%M:%S").replace(
+        tzinfo=dt.timezone.utc
+    )
+    return parsed.astimezone(dt.timezone.utc) == expected_utc
+
+
+def date_values(metadata: dict[str, Any], kind: str) -> dict[str, str]:
+    if kind == "image":
+        return image_date_values(metadata)
+    names = {"CreateDate", "TrackCreateDate", "MediaCreateDate", "CreationDate"}
+    return {
+        key: str(value)
+        for key, value in metadata.items()
+        if key.rsplit(":", 1)[-1] in names
+    }
+
+
+def camera_values(metadata: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in metadata.items()
+        if key.endswith((":Make", ":Model"))
+    }
