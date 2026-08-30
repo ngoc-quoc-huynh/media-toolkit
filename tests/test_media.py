@@ -16,7 +16,12 @@ from unittest import mock
 
 import media
 import media.cli as MEDIA
+import media.core as CORE
+import media.metadata as METADATA
+import media.mp4 as MP4
+import media.operations as OPERATIONS
 import media.short as SHORT
+import media.video as VIDEO
 
 
 
@@ -34,7 +39,7 @@ def pad_mp4(path: Path, total_size: int = 64 * 1024) -> None:
 
 class ValidationTests(unittest.TestCase):
     def test_archive_gps_rejects_non_finite_and_out_of_range_values(self) -> None:
-        self.assertTrue(MEDIA.has_valid_gps({
+        self.assertTrue(METADATA.has_valid_gps({
             "Composite:GPSLatitude": 51.5,
             "Composite:GPSLongitude": 12.25,
         }))
@@ -43,7 +48,7 @@ class ValidationTests(unittest.TestCase):
             (51, 181), (51, -181),
         ):
             with self.subTest(latitude=latitude, longitude=longitude):
-                self.assertFalse(MEDIA.has_valid_gps({
+                self.assertFalse(METADATA.has_valid_gps({
                     "Composite:GPSLatitude": latitude,
                     "Composite:GPSLongitude": longitude,
                 }))
@@ -55,14 +60,14 @@ class ValidationTests(unittest.TestCase):
             "20260509_215218_extra.webp",
         ):
             with self.subTest(name=name):
-                self.assertTrue(MEDIA.has_filename_timestamp(Path(name)))
+                self.assertTrue(OPERATIONS.has_filename_timestamp(Path(name)))
         for name in (
             "VID_20260230_215218.mp4",
             "VID_20260509_246000.mp4",
             "VID_20260509.mp4",
         ):
             with self.subTest(name=name):
-                self.assertFalse(MEDIA.has_filename_timestamp(Path(name)))
+                self.assertFalse(OPERATIONS.has_filename_timestamp(Path(name)))
 
     def test_validate_archive_reports_failed_files_and_summary(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -90,12 +95,12 @@ class ValidationTests(unittest.TestCase):
                 return mock.Mock(faststart=path != not_faststart)
 
             with (
-                mock.patch.object(MEDIA, "require_tool", return_value="exiftool"),
-                mock.patch.object(MEDIA, "exif_json", side_effect=metadata),
-                mock.patch.object(MEDIA, "mp4_layout", side_effect=layout),
+                mock.patch.object(OPERATIONS, "require_tool", return_value="exiftool"),
+                mock.patch.object(OPERATIONS, "exif_json", side_effect=metadata),
+                mock.patch.object(OPERATIONS, "mp4_layout", side_effect=layout),
                 contextlib.redirect_stdout(io.StringIO()) as stdout,
             ):
-                result = MEDIA.validate_archive(directory)
+                result = OPERATIONS.validate_archive(directory)
 
         output = stdout.getvalue()
         self.assertEqual(result, 1)
@@ -122,9 +127,9 @@ class ValidationTests(unittest.TestCase):
                 "Composite:GPSLongitude": 12.25,
             }
             with (
-                mock.patch.object(MEDIA, "require_tool", return_value="exiftool"),
-                mock.patch.object(MEDIA, "exif_json", return_value=metadata) as exif_json,
-                mock.patch.object(MEDIA, "mp4_layout", return_value=mock.Mock(faststart=True)),
+                mock.patch.object(OPERATIONS, "require_tool", return_value="exiftool"),
+                mock.patch.object(OPERATIONS, "exif_json", return_value=metadata) as exif_json,
+                mock.patch.object(OPERATIONS, "mp4_layout", return_value=mock.Mock(faststart=True)),
                 contextlib.redirect_stdout(io.StringIO()) as stdout,
             ):
                 result = MEDIA.command_main(["validate", str(selected)])
@@ -140,10 +145,10 @@ class ValidationTests(unittest.TestCase):
             directory = Path(temporary).resolve()
             (directory / "ignored.txt").write_text("test")
             with (
-                mock.patch.object(MEDIA, "require_tool") as require_tool,
+                mock.patch.object(OPERATIONS, "require_tool") as require_tool,
                 contextlib.redirect_stdout(io.StringIO()) as stdout,
             ):
-                result = MEDIA.validate_archive(directory)
+                result = OPERATIONS.validate_archive(directory)
 
         self.assertEqual(result, 1)
         require_tool.assert_not_called()
@@ -153,14 +158,14 @@ class ValidationTests(unittest.TestCase):
 
 
     def test_elapsed_time_format(self) -> None:
-        self.assertEqual(MEDIA.format_elapsed(0), "00:00:00")
-        self.assertEqual(MEDIA.format_elapsed(3661.9), "01:01:01")
-        self.assertEqual(MEDIA.parse_ffmpeg_time("01:02:03.500000"), 3723.5)
+        self.assertEqual(OPERATIONS.format_elapsed(0), "00:00:00")
+        self.assertEqual(OPERATIONS.format_elapsed(3661.9), "01:01:01")
+        self.assertEqual(OPERATIONS.parse_ffmpeg_time("01:02:03.500000"), 3723.5)
         self.assertEqual(
-            MEDIA.estimated_remaining(100.0, "00:00:25.000000", "0.50x"),
+            OPERATIONS.estimated_remaining(100.0, "00:00:25.000000", "0.50x"),
             150.0,
         )
-        self.assertIsNone(MEDIA.estimated_remaining(100.0, "N/A", "0x"))
+        self.assertIsNone(OPERATIONS.estimated_remaining(100.0, "N/A", "0x"))
 
     def test_ffmpeg_progress_includes_elapsed_time(self) -> None:
         process = mock.Mock()
@@ -169,13 +174,13 @@ class ValidationTests(unittest.TestCase):
             "speed=1.05x\nprogress=continue\nprogress=end\n"
         )
         process.wait.return_value = 0
-        with mock.patch.object(MEDIA, "require_tool", return_value="ffmpeg"):
-            with mock.patch.object(MEDIA.subprocess, "Popen", return_value=process) as popen:
-                with mock.patch.object(MEDIA.time, "monotonic", side_effect=[10.0, 11.0, 12.0, 13.0]):
+        with mock.patch.object(OPERATIONS, "require_tool", return_value="ffmpeg"):
+            with mock.patch.object(OPERATIONS.subprocess, "Popen", return_value=process) as popen:
+                with mock.patch.object(OPERATIONS.time, "monotonic", side_effect=[10.0, 11.0, 12.0, 13.0]):
                     terminal = io.StringIO()
                     terminal.isatty = lambda: True
                     with contextlib.redirect_stderr(terminal) as stderr:
-                        MEDIA.ffmpeg_run(
+                        OPERATIONS.ffmpeg_run(
                             ["-i", "input.mp4", "output.mp4"],
                             label="Encoding",
                             duration_seconds=10.0,
@@ -193,48 +198,48 @@ class ValidationTests(unittest.TestCase):
         process = mock.Mock()
         process.stderr = io.StringIO("frame=42\nprogress=continue\nprogress=end\n")
         process.wait.return_value = 0
-        with mock.patch.object(MEDIA, "require_tool", return_value="ffmpeg"):
-            with mock.patch.object(MEDIA.subprocess, "Popen", return_value=process):
-                with mock.patch.object(MEDIA.time, "monotonic", side_effect=[10.0, 11.0, 12.0, 13.0]):
+        with mock.patch.object(OPERATIONS, "require_tool", return_value="ffmpeg"):
+            with mock.patch.object(OPERATIONS.subprocess, "Popen", return_value=process):
+                with mock.patch.object(OPERATIONS.time, "monotonic", side_effect=[10.0, 11.0, 12.0, 13.0]):
                     with contextlib.redirect_stderr(io.StringIO()) as stderr:
-                        MEDIA.ffmpeg_run(["-i", "input.mp4", "output.mp4"])
+                        OPERATIONS.ffmpeg_run(["-i", "input.mp4", "output.mp4"])
         self.assertEqual(stderr.getvalue(), "Processing complete: elapsed 00:00:03\n")
 
     def test_gps_accepts_decimal_coordinates(self) -> None:
-        self.assertEqual(MEDIA.parse_gps("51.036703, 12.109936"), ("51.036703", "12.109936"))
-        self.assertEqual(MEDIA.parse_gps("-0,180"), ("0", "180"))
+        self.assertEqual(METADATA.parse_gps("51.036703, 12.109936"), ("51.036703", "12.109936"))
+        self.assertEqual(METADATA.parse_gps("-0,180"), ("0", "180"))
 
     def test_gps_rejects_invalid_ranges(self) -> None:
         for value in ("91,0", "0,-181", "1", "nan,2"):
-            with self.subTest(value=value), self.assertRaises(MEDIA.MediaError):
-                MEDIA.parse_gps(value)
+            with self.subTest(value=value), self.assertRaises(CORE.MediaError):
+                METADATA.parse_gps(value)
 
     def test_date_accepts_an_optional_time(self) -> None:
-        self.assertEqual(MEDIA.parse_date("2026-08-19"), "2026-08-19")
+        self.assertEqual(METADATA.parse_date("2026-08-19"), "2026-08-19")
         self.assertEqual(
-            MEDIA.parse_date("2026-08-19 14:05"), "2026-08-19 14:05"
+            METADATA.parse_date("2026-08-19 14:05"), "2026-08-19 14:05"
         )
         self.assertEqual(
-            MEDIA.exif_capture_date("2026-08-19"), "2026:08:19 12:00:00"
+            METADATA.exif_capture_date("2026-08-19"), "2026:08:19 12:00:00"
         )
         self.assertEqual(
-            MEDIA.exif_capture_date("2026-08-19 14:05"), "2026:08:19 14:05:00"
+            METADATA.exif_capture_date("2026-08-19 14:05"), "2026:08:19 14:05:00"
         )
         for value in (
             "2026-02-30", "19-08-2026", "2026-8-1", "2026-08-19 24:00",
             "2026-08-19 1:02", "2026-08-19T14:05", "2026-08-19 14:05:00",
         ):
-            with self.subTest(value=value), self.assertRaises(MEDIA.MediaError):
-                MEDIA.parse_date(value)
+            with self.subTest(value=value), self.assertRaises(CORE.MediaError):
+                METADATA.parse_date(value)
 
     def test_video_date_is_compared_in_utc(self) -> None:
-        self.assertTrue(MEDIA.is_expected_capture_date(
+        self.assertTrue(METADATA.is_expected_capture_date(
             "2026:08:19 14:00:00+02:00", "2026-08-19", "video"
         ))
-        self.assertFalse(MEDIA.is_expected_capture_date(
+        self.assertFalse(METADATA.is_expected_capture_date(
             "2026:08:19 12:00:00+02:00", "2026-08-19", "video"
         ))
-        self.assertTrue(MEDIA.is_expected_capture_date(
+        self.assertTrue(METADATA.is_expected_capture_date(
             "2026:08:19 16:05:00+02:00", "2026-08-19 14:05", "video"
         ))
 
@@ -251,13 +256,13 @@ class ValidationTests(unittest.TestCase):
             "Track1:MediaCreateDate": "2020:01:01 01:02:03",
         }
         with (
-            mock.patch.object(MEDIA, "exif_json", side_effect=[source, target]),
-            mock.patch.object(MEDIA, "probe", return_value={}),
+            mock.patch.object(VIDEO, "exif_json", side_effect=[source, target]),
+            mock.patch.object(VIDEO, "probe", return_value={}),
         ):
-            errors = MEDIA.compare_metadata(
+            errors = VIDEO.compare_metadata(
                 Path("source.mp4"),
                 Path("target.mp4"),
-                MEDIA.Overrides(date="2026-08-19 14:05"),
+                METADATA.Overrides(date="2026-08-19 14:05"),
                 "edit",
             )
         self.assertIn("Video date representation is missing: CreationDate", errors)
@@ -271,14 +276,14 @@ class ValidationTests(unittest.TestCase):
         )
 
     def test_tag_changes_are_ordered_and_deduplicated(self) -> None:
-        overrides = MEDIA.Overrides(tagremove=["a"], tagadd=["b", "c", "c"])
-        self.assertEqual(MEDIA.apply_tag_changes(["a", "b"], overrides), ["b", "c"])
-        replacement = MEDIA.Overrides(tagsreplace=["x/y", "x/y", "z"])
-        self.assertEqual(MEDIA.apply_tag_changes(["old"], replacement), ["x/y", "z"])
+        overrides = METADATA.Overrides(tagremove=["a"], tagadd=["b", "c", "c"])
+        self.assertEqual(METADATA.apply_tag_changes(["a", "b"], overrides), ["b", "c"])
+        replacement = METADATA.Overrides(tagsreplace=["x/y", "x/y", "z"])
+        self.assertEqual(METADATA.apply_tag_changes(["old"], replacement), ["x/y", "z"])
 
     def test_location_update_preserves_non_coordinate_fields(self) -> None:
         original = "(none) Role=shooting Lat=1.0 Lon=2.0 Alt=3.00 Body=earth Notes=keep"
-        updated = MEDIA.replace_location_coordinates(original, "51.5", "12.25")
+        updated = METADATA.replace_location_coordinates(original, "51.5", "12.25")
         self.assertEqual(
             updated,
             "(none) Role=shooting Lat=51.5 Lon=12.25 Alt=3.00 Body=earth Notes=keep",
@@ -292,19 +297,19 @@ class ValidationTests(unittest.TestCase):
                 "side_data_list": [{"rotation": "invalid"}],
             }]
         }
-        with self.assertRaises(MEDIA.MediaError):
-            MEDIA.assert_hevc_supported(data)
+        with self.assertRaises(CORE.MediaError):
+            VIDEO.assert_hevc_supported(data)
 
     def test_hevc_rejects_alpha_and_multiple_video_streams(self) -> None:
-        with self.assertRaisesRegex(MEDIA.MediaError, "alpha"):
-            MEDIA.assert_hevc_supported({
+        with self.assertRaisesRegex(CORE.MediaError, "alpha"):
+            VIDEO.assert_hevc_supported({
                 "streams": [{
                     "codec_type": "video", "pix_fmt": "gbrap10le",
                     "field_order": "progressive",
                 }],
             })
-        with self.assertRaisesRegex(MEDIA.MediaError, "exactly one"):
-            MEDIA.assert_hevc_supported({
+        with self.assertRaisesRegex(CORE.MediaError, "exactly one"):
+            VIDEO.assert_hevc_supported({
                 "streams": [
                     {"codec_type": "video", "pix_fmt": "yuv420p"},
                     {"codec_type": "video", "pix_fmt": "yuv420p"},
@@ -319,13 +324,13 @@ class ValidationTests(unittest.TestCase):
                 "field_order": "progressive",
             }],
         }
-        with self.assertRaisesRegex(MEDIA.MediaError, "already uses HEVC"):
-            MEDIA.assert_hevc_supported(hevc_data)
-        MEDIA.assert_hevc_supported(hevc_data, max_long_edge=1920)
+        with self.assertRaisesRegex(CORE.MediaError, "already uses HEVC"):
+            VIDEO.assert_hevc_supported(hevc_data)
+        VIDEO.assert_hevc_supported(hevc_data, max_long_edge=1920)
         for pixel_format in ("yuv422p10le", "yuv444p", "yuv420p12le"):
             with self.subTest(pixel_format=pixel_format):
-                with self.assertRaisesRegex(MEDIA.MediaError, "could discard chroma or bit-depth"):
-                    MEDIA.assert_hevc_supported({
+                with self.assertRaisesRegex(CORE.MediaError, "could discard chroma or bit-depth"):
+                    VIDEO.assert_hevc_supported({
                         "streams": [{
                             "codec_type": "video", "codec_name": "h264",
                             "pix_fmt": pixel_format, "field_order": "progressive",
@@ -339,12 +344,12 @@ class ValidationTests(unittest.TestCase):
                     "codec_type": "video", "codec_name": "h264",
                     "pix_fmt": "yuv420p", "field_order": field_order,
                 }
-                with self.assertRaisesRegex(MEDIA.MediaError, "field order"):
-                    MEDIA.assert_hevc_supported({"streams": [stream]})
+                with self.assertRaisesRegex(CORE.MediaError, "field order"):
+                    VIDEO.assert_hevc_supported({"streams": [stream]})
 
     def test_fixed_hevc_arguments_and_expected_dimensions(self) -> None:
         self.assertEqual(
-            MEDIA.remux_arguments(Path("input.mp4"), Path("output.mp4"), -90),
+            VIDEO.remux_arguments(Path("input.mp4"), Path("output.mp4"), -90),
             [
                 "-y", "-display_rotation:v:0", "-90", "-i", "input.mp4",
                 "-map", "0", "-map_metadata", "0", "-map_chapters", "0",
@@ -353,14 +358,14 @@ class ValidationTests(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            MEDIA.remux_arguments(Path("input.mp4"), Path("output.mp4")),
+            VIDEO.remux_arguments(Path("input.mp4"), Path("output.mp4")),
             [
                 "-y", "-i", "input.mp4", "-map", "0", "-map_metadata", "0",
                 "-map_chapters", "0", "-c", "copy", "-movflags",
                 "+faststart+use_metadata_tags", "output.mp4",
             ],
         )
-        arguments = MEDIA.hevc_arguments(
+        arguments = VIDEO.hevc_arguments(
             Path("input.mp4"),
             Path("output.mp4"),
             1920,
@@ -388,51 +393,51 @@ class ValidationTests(unittest.TestCase):
                 "-movflags", "+faststart+use_metadata_tags", "output.mp4",
             ],
         )
-        with self.assertRaisesRegex(MEDIA.MediaError, "cannot preserve color_space"):
-            MEDIA.hevc_color_filter({"color_space": "unsafe=value"})
+        with self.assertRaisesRegex(CORE.MediaError, "cannot preserve color_space"):
+            VIDEO.hevc_color_filter({"color_space": "unsafe=value"})
         self.assertEqual(
-            MEDIA.hevc_color_filter({}),
+            VIDEO.hevc_color_filter({}),
             "setparams=range=unknown:colorspace=unknown:color_trc=unknown:"
             "color_primaries=unknown:chroma_location=unknown",
         )
         stream = {"width": 1920, "height": 1080}
-        self.assertEqual(MEDIA.expected_hevc_dimensions(stream, None), (1920, 1080))
-        self.assertEqual(MEDIA.expected_hevc_dimensions(stream, 1000), (1000, 562))
+        self.assertEqual(VIDEO.expected_hevc_dimensions(stream, None), (1920, 1080))
+        self.assertEqual(VIDEO.expected_hevc_dimensions(stream, 1000), (1000, 562))
         self.assertEqual(
-            MEDIA.expected_hevc_dimensions({"width": 3840, "height": 2160}, 1920),
+            VIDEO.expected_hevc_dimensions({"width": 3840, "height": 2160}, 1920),
             (1920, 1080),
         )
         self.assertEqual(
-            MEDIA.expected_hevc_dimensions({"width": 2160, "height": 3840}, 1920),
+            VIDEO.expected_hevc_dimensions({"width": 2160, "height": 3840}, 1920),
             (1080, 1920),
         )
-        self.assertFalse(MEDIA.hevc_downscale_requested(stream, None))
-        self.assertFalse(MEDIA.hevc_downscale_requested(stream, 1920))
-        self.assertTrue(MEDIA.hevc_downscale_requested(
+        self.assertFalse(VIDEO.hevc_downscale_requested(stream, None))
+        self.assertFalse(VIDEO.hevc_downscale_requested(stream, 1920))
+        self.assertTrue(VIDEO.hevc_downscale_requested(
             {"width": 3840, "height": 2160}, 1920
         ))
-        self.assertTrue(MEDIA.hevc_downscale_requested(
+        self.assertTrue(VIDEO.hevc_downscale_requested(
             {"width": 2160, "height": 3840}, 1920
         ))
         for sample_aspect_ratio in ("N/A", "0:1", "invalid"):
             with self.subTest(sample_aspect_ratio=sample_aspect_ratio):
                 with self.assertRaisesRegex(
-                    MEDIA.MediaError, "Malformed video sample aspect ratio"
+                    CORE.MediaError, "Malformed video sample aspect ratio"
                 ):
-                    MEDIA.hevc_display_dimensions({
+                    VIDEO.hevc_display_dimensions({
                         "width": 3840,
                         "height": 2160,
                         "sample_aspect_ratio": sample_aspect_ratio,
                     })
         anamorphic = {"width": 96, "height": 64, "sample_aspect_ratio": "2:1"}
-        self.assertEqual(MEDIA.expected_hevc_dimensions(anamorphic, 96), (96, 32))
+        self.assertEqual(VIDEO.expected_hevc_dimensions(anamorphic, 96), (96, 32))
 
     def test_size_summary_reports_savings_and_growth(self) -> None:
         self.assertEqual(
-            MEDIA.size_summary(1024 * 1024, 768 * 1024),
+            OPERATIONS.size_summary(1024 * 1024, 768 * 1024),
             "Size: 1.00 MiB -> 768.00 KiB (25.0% smaller)",
         )
-        self.assertIn("25.0% larger", MEDIA.size_summary(1024, 1280))
+        self.assertIn("25.0% larger", OPERATIONS.size_summary(1024, 1280))
 
     def test_hevc_refuses_larger_output_before_publication(self) -> None:
         probe_data = {
@@ -454,21 +459,21 @@ class ValidationTests(unittest.TestCase):
             source.write_bytes(b"s" * 10)
             output.write_bytes(b"existing")
             with (
-                mock.patch.object(MEDIA, "mp4_layout", return_value=None),
-                mock.patch.object(MEDIA, "probe", return_value=probe_data),
-                mock.patch.object(MEDIA, "ffmpeg_run", side_effect=encode_larger),
-                mock.patch.object(MEDIA, "copy_metadata_with_exiftool"),
-                mock.patch.object(MEDIA, "apply_overrides"),
-                mock.patch.object(MEDIA, "verify_files"),
+                mock.patch.object(OPERATIONS, "mp4_layout", return_value=None),
+                mock.patch.object(OPERATIONS, "probe", return_value=probe_data),
+                mock.patch.object(OPERATIONS, "ffmpeg_run", side_effect=encode_larger),
+                mock.patch.object(OPERATIONS, "copy_metadata_with_exiftool"),
+                mock.patch.object(OPERATIONS, "apply_overrides"),
+                mock.patch.object(OPERATIONS, "verify_files"),
             ):
                 with self.assertRaisesRegex(
-                    MEDIA.MediaError, "HEVC output is not smaller; refusing to publish"
+                    CORE.MediaError, "HEVC output is not smaller; refusing to publish"
                 ):
-                    MEDIA.transform(
+                    OPERATIONS.transform(
                         source,
                         output,
                         mode="hevc",
-                        overrides=MEDIA.Overrides(),
+                        overrides=METADATA.Overrides(),
                         force=True,
                     )
             self.assertEqual(output.read_bytes(), b"existing")
@@ -490,14 +495,14 @@ class ValidationTests(unittest.TestCase):
             "chapters": [],
         }
         missing = {"streams": source["streams"][:1], "format": {"duration": "1.0"}}
-        self.assertIn("Stream count differs", MEDIA.compare_video_probes(source, missing, "remux")[0])
+        self.assertIn("Stream count differs", VIDEO.compare_video_probes(source, missing, "remux")[0])
         changed = {
             "streams": [dict(item) for item in source["streams"]],
             "format": {"duration": "1.2"},
             "chapters": [],
         }
         changed["streams"][1]["time_base"] = "1/48000"
-        errors = MEDIA.compare_video_probes(source, changed, "remux")
+        errors = VIDEO.compare_video_probes(source, changed, "remux")
         self.assertTrue(any("time base differs" in error for error in errors))
         self.assertTrue(any("Duration differs" in error for error in errors))
 
@@ -519,7 +524,7 @@ class ValidationTests(unittest.TestCase):
             "format": {"duration": "1.0"},
             "chapters": [],
         }
-        errors = MEDIA.compare_video_probes(
+        errors = VIDEO.compare_video_probes(
             source, target, "hevc", expected_dimensions=(720, 576)
         )
         self.assertTrue(any("sample aspect ratio differs" in error for error in errors))
@@ -554,7 +559,7 @@ class ValidationTests(unittest.TestCase):
             "chapters": [],
         }
         self.assertEqual(
-            MEDIA.compare_video_probes(
+            VIDEO.compare_video_probes(
                 source, target, "remux", expected_rotation=-90
             ),
             [],
@@ -562,7 +567,7 @@ class ValidationTests(unittest.TestCase):
         target["streams"][0]["side_data_list"][1]["rotation"] = 90
         self.assertTrue(any(
             "Video rotation differs" in error
-            for error in MEDIA.compare_video_probes(
+            for error in VIDEO.compare_video_probes(
                 source, target, "remux", expected_rotation=-90
             )
         ))
@@ -577,7 +582,7 @@ class ValidationTests(unittest.TestCase):
             "chapters": [],
         }
         self.assertEqual(
-            MEDIA.compare_video_probes(
+            VIDEO.compare_video_probes(
                 source, source, "remux", expected_rotation=0
             ),
             [],
@@ -599,7 +604,7 @@ class ValidationTests(unittest.TestCase):
         }
         self.assertIn(
             "Video display matrix differs from the requested rotation",
-            MEDIA.compare_video_probes(
+            VIDEO.compare_video_probes(
                 source, target, "remux", expected_rotation=90
             ),
         )
@@ -617,8 +622,8 @@ class ValidationTests(unittest.TestCase):
                 "rotation": -90,
             }],
         }
-        with self.assertRaisesRegex(MEDIA.MediaError, "non-canonical"):
-            MEDIA.validate_display_matrix(stream)
+        with self.assertRaisesRegex(CORE.MediaError, "non-canonical"):
+            MP4.validate_display_matrix(stream)
 
     def test_rotation_validation_allows_translated_pure_rotation(self) -> None:
         stream = {
@@ -635,7 +640,7 @@ class ValidationTests(unittest.TestCase):
                 "rotation": -90,
             }],
         }
-        MEDIA.validate_display_matrix(stream)
+        MP4.validate_display_matrix(stream)
 
     def test_format_and_chapter_timing_are_verified(self) -> None:
         source = {
@@ -662,26 +667,26 @@ class ValidationTests(unittest.TestCase):
                 "tags": {"title": "Intro"},
             }],
         }
-        self.assertEqual(MEDIA.compare_video_probes(source, target, "remux"), [])
+        self.assertEqual(VIDEO.compare_video_probes(source, target, "remux"), [])
 
         target["format"]["start_time"] = "0.01"
         self.assertTrue(any(
             "Format start_time differs" in error
-            for error in MEDIA.compare_video_probes(source, target, "remux")
+            for error in VIDEO.compare_video_probes(source, target, "remux")
         ))
 
         target["format"]["start_time"] = "0.0"
         target["chapters"][0]["start_time"] = "1.1"
         self.assertTrue(any(
             "Chapter 0 start time differs" in error
-            for error in MEDIA.compare_video_probes(source, target, "remux")
+            for error in VIDEO.compare_video_probes(source, target, "remux")
         ))
 
         target["chapters"][0]["start_time"] = "1.0"
         target["chapters"][0]["tags"] = {"title": "Changed"}
         self.assertTrue(any(
             "Chapter 0 metadata differs" in error
-            for error in MEDIA.compare_video_probes(source, target, "remux")
+            for error in VIDEO.compare_video_probes(source, target, "remux")
         ))
 
     def test_copied_stream_packet_spec_excludes_video(self) -> None:
@@ -700,11 +705,11 @@ class ValidationTests(unittest.TestCase):
             ],
         }
         self.assertEqual(
-            MEDIA.copied_stream_packet_spec(source, target),
+            VIDEO.copied_stream_packet_spec(source, target),
             ((1, 2), (1, 2), (1, 2)),
         )
         target["streams"][1]["codec_type"] = "data"
-        self.assertIsNone(MEDIA.copied_stream_packet_spec(source, target))
+        self.assertIsNone(VIDEO.copied_stream_packet_spec(source, target))
 
     def test_hevc_verification_proves_copied_stream_packets(self) -> None:
         source_probe = {
@@ -735,9 +740,9 @@ class ValidationTests(unittest.TestCase):
             "format": dict(source_probe["format"]),
             "chapters": [],
         }
-        frames = (MEDIA.FrameTiming(0.0, 1.0),)
-        source_digest = MEDIA.PacketDigest(2, "a" * 64, 0)
-        target_digest = MEDIA.PacketDigest(2, "b" * 64, 0)
+        frames = (VIDEO.FrameTiming(0.0, 1.0),)
+        source_digest = VIDEO.PacketDigest(2, "a" * 64, 0)
+        target_digest = VIDEO.PacketDigest(2, "b" * 64, 0)
 
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
@@ -747,26 +752,27 @@ class ValidationTests(unittest.TestCase):
                 (target_digest, ["Stream 1 packets differ"]),
             ):
                 with (
-                    mock.patch.object(MEDIA, "exif_json", return_value={}),
+                    mock.patch.object(VIDEO, "exif_json", return_value={}),
+                    mock.patch.object(METADATA, "exif_json", return_value={}),
                     mock.patch.object(
-                        MEDIA, "probe", side_effect=[source_probe, target_probe]
+                        VIDEO, "probe", side_effect=[source_probe, target_probe]
                     ),
                     mock.patch.object(
-                        MEDIA, "video_frame_timings", side_effect=[frames, frames]
+                        VIDEO, "video_frame_timings", side_effect=[frames, frames]
                     ),
                     mock.patch.object(
-                        MEDIA, "mp4_layout", return_value=mock.Mock(faststart=True)
+                        VIDEO, "mp4_layout", return_value=mock.Mock(faststart=True)
                     ),
                     mock.patch.object(
-                        MEDIA,
+                        VIDEO,
                         "remux_packet_digests",
                         side_effect=[(source_digest,), (digest,)],
                     ) as packet_digests,
                 ):
-                    errors = MEDIA.compare_metadata(
+                    errors = VIDEO.compare_metadata(
                         source,
                         target,
-                        MEDIA.Overrides(),
+                        METADATA.Overrides(),
                         "hevc",
                         expected_dimensions=(64, 48),
                     )
@@ -803,37 +809,38 @@ class ValidationTests(unittest.TestCase):
             "format": {"start_time": "0", "duration": "11.263333"},
             "chapters": [],
         }
-        source_frames = (MEDIA.FrameTiming(11.245156, 0.037300),)
-        target_frames = (MEDIA.FrameTiming(11.245156, 0.034244),)
+        source_frames = (VIDEO.FrameTiming(11.245156, 0.037300),)
+        target_frames = (VIDEO.FrameTiming(11.245156, 0.034244),)
         packet_timings = (
-            MEDIA.VideoPacketTiming(11.264656, 11.282456),
-            MEDIA.VideoPacketTiming(11.206789, 11.279400),
+            VIDEO.VideoPacketTiming(11.264656, 11.282456),
+            VIDEO.VideoPacketTiming(11.206789, 11.279400),
         )
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
             target = Path(temporary) / "target.mp4"
             with (
-                mock.patch.object(MEDIA, "exif_json", return_value={}),
+                mock.patch.object(VIDEO, "exif_json", return_value={}),
+                mock.patch.object(METADATA, "exif_json", return_value={}),
                 mock.patch.object(
-                    MEDIA, "probe", side_effect=[source_probe, target_probe]
+                    VIDEO, "probe", side_effect=[source_probe, target_probe]
                 ),
                 mock.patch.object(
-                    MEDIA,
+                    VIDEO,
                     "video_frame_timings",
                     side_effect=[source_frames, target_frames],
                 ),
                 mock.patch.object(
-                    MEDIA, "video_packet_timing", side_effect=packet_timings
+                    VIDEO, "video_packet_timing", side_effect=packet_timings
                 ) as packet_timing,
                 mock.patch.object(
-                    MEDIA, "mp4_layout", return_value=mock.Mock(faststart=True)
+                    VIDEO, "mp4_layout", return_value=mock.Mock(faststart=True)
                 ),
             ):
                 self.assertEqual(
-                    MEDIA.compare_metadata(
+                    VIDEO.compare_metadata(
                         source,
                         target,
-                        MEDIA.Overrides(),
+                        METADATA.Overrides(),
                         "hevc",
                         expected_dimensions=(1080, 1440),
                     ),
@@ -850,9 +857,9 @@ class ValidationTests(unittest.TestCase):
             "data_hash=SHA256:" + "b" * 64 + "\n"
         )
         process.wait.return_value = 0
-        with mock.patch.object(MEDIA, "require_tool", return_value="ffprobe"):
-            with mock.patch.object(MEDIA.subprocess, "Popen", return_value=process):
-                digests = MEDIA.remux_packet_digests(Path("source.mp4"), (1,))
+        with mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"):
+            with mock.patch.object(VIDEO.subprocess, "Popen", return_value=process):
+                digests = VIDEO.remux_packet_digests(Path("source.mp4"), (1,))
         self.assertEqual(len(digests), 1)
         self.assertEqual(digests[0].count, 1)
 
@@ -864,12 +871,12 @@ class ValidationTests(unittest.TestCase):
         )
         process.wait.return_value = 0
         with (
-            mock.patch.object(MEDIA, "require_tool", return_value="ffprobe"),
-            mock.patch.object(MEDIA.subprocess, "Popen", return_value=process),
+            mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
+            mock.patch.object(VIDEO.subprocess, "Popen", return_value=process),
         ):
             self.assertEqual(
-                MEDIA.video_packet_timing(Path("source.mp4")),
-                MEDIA.VideoPacketTiming(0.1, 0.14),
+                VIDEO.video_packet_timing(Path("source.mp4")),
+                VIDEO.VideoPacketTiming(0.1, 0.14),
             )
 
         malformed = mock.Mock()
@@ -878,19 +885,19 @@ class ValidationTests(unittest.TestCase):
         )
         malformed.wait.return_value = 0
         with (
-            mock.patch.object(MEDIA, "require_tool", return_value="ffprobe"),
-            mock.patch.object(MEDIA.subprocess, "Popen", return_value=malformed),
-            self.assertRaisesRegex(MEDIA.MediaError, "malformed packet timing"),
+            mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
+            mock.patch.object(VIDEO.subprocess, "Popen", return_value=malformed),
+            self.assertRaisesRegex(CORE.MediaError, "malformed packet timing"),
         ):
-            MEDIA.video_packet_timing(Path("source.mp4"))
+            VIDEO.video_packet_timing(Path("source.mp4"))
 
     def test_stream_verification_allows_container_rounding_only(self) -> None:
-        self.assertEqual(MEDIA.stream_timing_tolerance({}, {}), 0.002)
+        self.assertEqual(VIDEO.stream_timing_tolerance({}, {}), 0.002)
         self.assertEqual(
-            MEDIA.stream_timing_tolerance(
+            VIDEO.stream_timing_tolerance(
                 {"time_base": "1/90000"},
                 {"time_base": "1/1"},
-                maximum=MEDIA.TIMING_ROUNDING_TOLERANCE,
+                maximum=VIDEO.TIMING_ROUNDING_TOLERANCE,
             ),
             0.002,
         )
@@ -910,11 +917,11 @@ class ValidationTests(unittest.TestCase):
             "format": {"duration": "85.652"},
             "chapters": [],
         }
-        self.assertEqual(MEDIA.compare_video_probes(source, rounded, "remux"), [])
+        self.assertEqual(VIDEO.compare_video_probes(source, rounded, "remux"), [])
         rounded["streams"][0]["duration"] = "85.657"
         self.assertTrue(any(
             "duration differs" in error
-            for error in MEDIA.compare_video_probes(source, rounded, "remux")
+            for error in VIDEO.compare_video_probes(source, rounded, "remux")
         ))
 
     def test_remux_verification_allows_duration_change_with_packet_proof(self) -> None:
@@ -944,54 +951,54 @@ class ValidationTests(unittest.TestCase):
         }
         self.assertTrue(any(
             "duration differs" in error
-            for error in MEDIA.compare_video_probes(source, target, "remux")
+            for error in VIDEO.compare_video_probes(source, target, "remux")
         ))
         self.assertEqual(
-            MEDIA.compare_video_probes(
+            VIDEO.compare_video_probes(
                 source,
                 target,
                 "remux",
-                remux_packet_proof=(MEDIA.PacketDigest(11299, "a" * 64, 12054),),
+                remux_packet_proof=(VIDEO.PacketDigest(11299, "a" * 64, 12054),),
             ),
             [],
         )
         target["format"]["duration"] = "0"
         self.assertTrue(any(
             error.startswith("Duration differs")
-            for error in MEDIA.compare_video_probes(
+            for error in VIDEO.compare_video_probes(
                 source,
                 target,
                 "remux",
-                remux_packet_proof=(MEDIA.PacketDigest(11299, "a" * 64, 12054),),
+                remux_packet_proof=(VIDEO.PacketDigest(11299, "a" * 64, 12054),),
             )
         ))
         target["format"]["duration"] = "378.874083"
         target["streams"][0]["extradata_hash"] = "SHA256:changed"
-        errors = MEDIA.compare_video_probes(
+        errors = VIDEO.compare_video_probes(
             source,
             target,
             "remux",
-            remux_packet_proof=(MEDIA.PacketDigest(11299, "a" * 64, 12054),),
+            remux_packet_proof=(VIDEO.PacketDigest(11299, "a" * 64, 12054),),
         )
         self.assertTrue(any("extradata_hash differs" in error for error in errors))
         self.assertTrue(any("duration differs" in error for error in errors))
 
     def test_remux_packet_proof_remains_fail_closed(self) -> None:
-        digest = MEDIA.PacketDigest(100, "a" * 64, 0)
+        digest = VIDEO.PacketDigest(100, "a" * 64, 0)
         self.assertEqual(
-            MEDIA.compare_remux_packet_digests((digest,), (digest,)),
+            VIDEO.compare_remux_packet_digests((digest,), (digest,)),
             [],
         )
         self.assertTrue(any(
             "packets differ" in error
-            for error in MEDIA.compare_remux_packet_digests(
-                (digest,), (MEDIA.PacketDigest(99, "a" * 64, 0),)
+            for error in VIDEO.compare_remux_packet_digests(
+                (digest,), (VIDEO.PacketDigest(99, "a" * 64, 0),)
             )
         ))
-        empty = MEDIA.PacketDigest(0, hashlib.sha256().hexdigest(), 0)
+        empty = VIDEO.PacketDigest(0, hashlib.sha256().hexdigest(), 0)
         self.assertTrue(any(
             "unavailable" in error
-            for error in MEDIA.compare_remux_packet_digests((empty,), (empty,))
+            for error in VIDEO.compare_remux_packet_digests((empty,), (empty,))
         ))
 
     def test_hevc_verification_allows_proven_final_frame_rounding(self) -> None:
@@ -1015,18 +1022,18 @@ class ValidationTests(unittest.TestCase):
             "format": {"duration": "279.879311"},
             "chapters": [],
         }
-        frame_errors, timing_proof = MEDIA.compare_hevc_frame_timings(
+        frame_errors, timing_proof = VIDEO.compare_hevc_frame_timings(
             (
-                MEDIA.FrameTiming(0.0, 0.033333),
-                MEDIA.FrameTiming(0.033333, 0.050000),
-                MEDIA.FrameTiming(0.083333, 0.033333),
-                MEDIA.FrameTiming(0.116666, 0.033333),
+                VIDEO.FrameTiming(0.0, 0.033333),
+                VIDEO.FrameTiming(0.033333, 0.050000),
+                VIDEO.FrameTiming(0.083333, 0.033333),
+                VIDEO.FrameTiming(0.116666, 0.033333),
             ),
             (
-                MEDIA.FrameTiming(0.0, 0.033333),
-                MEDIA.FrameTiming(0.033333, 0.050000),
-                MEDIA.FrameTiming(0.083333, 0.033333),
-                MEDIA.FrameTiming(0.116666, 0.033333),
+                VIDEO.FrameTiming(0.0, 0.033333),
+                VIDEO.FrameTiming(0.033333, 0.050000),
+                VIDEO.FrameTiming(0.083333, 0.033333),
+                VIDEO.FrameTiming(0.116666, 0.033333),
             ),
             0.002,
         )
@@ -1034,12 +1041,12 @@ class ValidationTests(unittest.TestCase):
         self.assertIsNotNone(timing_proof)
         assert timing_proof is not None
         self.assertAlmostEqual(timing_proof.endpoint_delta, 0.0)
-        duration_delta = MEDIA.proven_hevc_duration_delta(
+        duration_delta = VIDEO.proven_hevc_duration_delta(
             source, target, timing_proof
         )
         self.assertAlmostEqual(duration_delta, -0.016467)
         self.assertEqual(
-            MEDIA.compare_video_probes(
+            VIDEO.compare_video_probes(
                 source,
                 target,
                 "hevc",
@@ -1050,7 +1057,7 @@ class ValidationTests(unittest.TestCase):
         )
 
         target["format"]["duration"] = "279.870000"
-        errors = MEDIA.compare_video_probes(
+        errors = VIDEO.compare_video_probes(
             source,
             target,
             "hevc",
@@ -1063,13 +1070,13 @@ class ValidationTests(unittest.TestCase):
         target["format"]["duration"] = "279.879311"
         target["streams"][0]["duration"] = "279.800000"
         self.assertAlmostEqual(
-            MEDIA.proven_hevc_duration_delta(source, target, timing_proof),
+            VIDEO.proven_hevc_duration_delta(source, target, timing_proof),
             timing_proof.endpoint_delta,
         )
 
         target["streams"][0]["duration"] = "279.867611"
         target["streams"][0]["codec_name"] = "h264"
-        errors = MEDIA.compare_video_probes(
+        errors = VIDEO.compare_video_probes(
             source,
             target,
             "remux",
@@ -1099,26 +1106,26 @@ class ValidationTests(unittest.TestCase):
             "format": {"start_time": "0.0", "duration": "11.263333"},
             "chapters": [],
         }
-        frame_proof = MEDIA.FrameTimingProof(
+        frame_proof = VIDEO.FrameTimingProof(
             endpoint_delta=-0.003056,
             source_final_duration=0.037300,
             source_final_timestamp=11.245156,
             target_final_timestamp=11.245156,
             target_final_duration=0.034244,
         )
-        proof = MEDIA.proven_hevc_duration_deltas(
+        proof = VIDEO.proven_hevc_duration_deltas(
             source,
             target,
             frame_proof,
-            source_packet_timing=MEDIA.VideoPacketTiming(11.264656, 11.282456),
-            target_packet_timing=MEDIA.VideoPacketTiming(11.206789, 11.279400),
+            source_packet_timing=VIDEO.VideoPacketTiming(11.264656, 11.282456),
+            target_packet_timing=VIDEO.VideoPacketTiming(11.206789, 11.279400),
         )
         self.assertIsNotNone(proof)
         assert proof is not None
         self.assertAlmostEqual(proof.stream_delta, -0.057867)
         self.assertAlmostEqual(proof.format_delta, -0.019123)
         self.assertEqual(
-            MEDIA.compare_video_probes(
+            VIDEO.compare_video_probes(
                 source,
                 target,
                 "hevc",
@@ -1128,42 +1135,42 @@ class ValidationTests(unittest.TestCase):
             [],
         )
 
-        self.assertIsNone(MEDIA.proven_hevc_duration_deltas(
+        self.assertIsNone(VIDEO.proven_hevc_duration_deltas(
             source,
             target,
             frame_proof,
-            source_packet_timing=MEDIA.VideoPacketTiming(11.264656, 11.282456),
-            target_packet_timing=MEDIA.VideoPacketTiming(11.0, 11.279400),
+            source_packet_timing=VIDEO.VideoPacketTiming(11.264656, 11.282456),
+            target_packet_timing=VIDEO.VideoPacketTiming(11.0, 11.279400),
         ))
         clipped_target = {
             **target,
             "format": {"start_time": "0.0", "duration": "11.20"},
         }
-        self.assertIsNone(MEDIA.proven_hevc_duration_deltas(
+        self.assertIsNone(VIDEO.proven_hevc_duration_deltas(
             source,
             clipped_target,
             frame_proof,
-            source_packet_timing=MEDIA.VideoPacketTiming(11.264656, 11.282456),
-            target_packet_timing=MEDIA.VideoPacketTiming(11.206789, 11.279400),
+            source_packet_timing=VIDEO.VideoPacketTiming(11.264656, 11.282456),
+            target_packet_timing=VIDEO.VideoPacketTiming(11.206789, 11.279400),
         ))
 
         coarse_target = {
             **target,
             "streams": [{**target["streams"][0], "time_base": "1/1"}],
         }
-        self.assertIsNone(MEDIA.proven_hevc_duration_deltas(
+        self.assertIsNone(VIDEO.proven_hevc_duration_deltas(
             source,
             coarse_target,
             frame_proof,
-            source_packet_timing=MEDIA.VideoPacketTiming(11.264656, 11.282456),
-            target_packet_timing=MEDIA.VideoPacketTiming(11.7, 11.279400),
+            source_packet_timing=VIDEO.VideoPacketTiming(11.264656, 11.282456),
+            target_packet_timing=VIDEO.VideoPacketTiming(11.7, 11.279400),
         ))
-        self.assertIsNone(MEDIA.proven_hevc_duration_deltas(
+        self.assertIsNone(VIDEO.proven_hevc_duration_deltas(
             source,
             target,
             frame_proof,
-            source_packet_timing=MEDIA.VideoPacketTiming(11.264656, 11.282456),
-            target_packet_timing=MEDIA.VideoPacketTiming(11.206789, 11.25),
+            source_packet_timing=VIDEO.VideoPacketTiming(11.264656, 11.282456),
+            target_packet_timing=VIDEO.VideoPacketTiming(11.206789, 11.25),
         ))
         for malformed_b_frames in (True, "1.9", "17", float("inf")):
             with self.subTest(has_b_frames=malformed_b_frames):
@@ -1174,14 +1181,14 @@ class ValidationTests(unittest.TestCase):
                         "has_b_frames": malformed_b_frames,
                     }],
                 }
-                self.assertIsNone(MEDIA.proven_hevc_duration_deltas(
+                self.assertIsNone(VIDEO.proven_hevc_duration_deltas(
                     source,
                     malformed_target,
                     frame_proof,
-                    source_packet_timing=MEDIA.VideoPacketTiming(
+                    source_packet_timing=VIDEO.VideoPacketTiming(
                         11.264656, 11.282456
                     ),
-                    target_packet_timing=MEDIA.VideoPacketTiming(
+                    target_packet_timing=VIDEO.VideoPacketTiming(
                         11.206789, 11.279400
                     ),
                 ))
@@ -1205,7 +1212,7 @@ class ValidationTests(unittest.TestCase):
             "format": {"duration": "1"},
             "chapters": [],
         }
-        errors = MEDIA.compare_video_probes(
+        errors = VIDEO.compare_video_probes(
             source, target, "hevc", expected_dimensions=(64, 48)
         )
         self.assertTrue(any("source video stream duration" in error for error in errors))
@@ -1214,23 +1221,23 @@ class ValidationTests(unittest.TestCase):
 
     def test_hevc_frame_timing_remains_fail_closed(self) -> None:
         source = (
-            MEDIA.FrameTiming(0.0, 0.033333),
-            MEDIA.FrameTiming(0.033333, 0.050000),
-            MEDIA.FrameTiming(0.083333, 0.033333),
-            MEDIA.FrameTiming(0.116666, 0.033333),
+            VIDEO.FrameTiming(0.0, 0.033333),
+            VIDEO.FrameTiming(0.033333, 0.050000),
+            VIDEO.FrameTiming(0.083333, 0.033333),
+            VIDEO.FrameTiming(0.116666, 0.033333),
         )
         cases = {
             "frame count": source[:-1],
             "timestamp": (
-                source[0], MEDIA.FrameTiming(0.043333, 0.050000), *source[2:],
+                source[0], VIDEO.FrameTiming(0.043333, 0.050000), *source[2:],
             ),
             "endpoint": (
-                *source[:-1], MEDIA.FrameTiming(0.116666, 0.080000),
+                *source[:-1], VIDEO.FrameTiming(0.116666, 0.080000),
             ),
         }
         for expected, target in cases.items():
             with self.subTest(expected=expected):
-                errors, timing_proof = MEDIA.compare_hevc_frame_timings(
+                errors, timing_proof = VIDEO.compare_hevc_frame_timings(
                     source, target, 0.002
                 )
                 self.assertTrue(any(expected in error.lower() for error in errors))
@@ -1238,14 +1245,14 @@ class ValidationTests(unittest.TestCase):
 
     def test_hevc_frame_timing_allows_decode_order_duration_reassignment(self) -> None:
         source_frames = (
-            MEDIA.FrameTiming(6.161067, 0.033289),
-            MEDIA.FrameTiming(6.194356, 0.033300),
-            MEDIA.FrameTiming(6.227656, 0.033300),
+            VIDEO.FrameTiming(6.161067, 0.033289),
+            VIDEO.FrameTiming(6.194356, 0.033300),
+            VIDEO.FrameTiming(6.227656, 0.033300),
         )
         target_frames = (
-            MEDIA.FrameTiming(6.161067, 0.033300),
-            MEDIA.FrameTiming(6.194356, 0.033300),
-            MEDIA.FrameTiming(6.227656, 0.133189),
+            VIDEO.FrameTiming(6.161067, 0.033300),
+            VIDEO.FrameTiming(6.194356, 0.033300),
+            VIDEO.FrameTiming(6.227656, 0.133189),
         )
         source_probe = {
             "streams": [{
@@ -1261,10 +1268,10 @@ class ValidationTests(unittest.TestCase):
             }],
             "format": {"duration": "6.269896"},
         }
-        fallback = MEDIA.matching_hevc_duration_delta(
+        fallback = VIDEO.matching_hevc_duration_delta(
             source_probe, target_probe, source_frames[-1].duration
         )
-        errors, timing_proof = MEDIA.compare_hevc_frame_timings(
+        errors, timing_proof = VIDEO.compare_hevc_frame_timings(
             source_frames, target_frames, 0.002, fallback
         )
 
@@ -1275,16 +1282,16 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(timing_proof.endpoint_delta, 0.0)
 
         shifted_target_frames = tuple(
-            MEDIA.FrameTiming(frame.timestamp + 1.0, frame.duration)
+            VIDEO.FrameTiming(frame.timestamp + 1.0, frame.duration)
             for frame in target_frames
         )
-        errors, timing_proof = MEDIA.compare_hevc_frame_timings(
+        errors, timing_proof = VIDEO.compare_hevc_frame_timings(
             source_frames,
             shifted_target_frames,
-            MEDIA.stream_timing_tolerance(
+            VIDEO.stream_timing_tolerance(
                 source_probe["streams"][0],
                 {**target_probe["streams"][0], "time_base": "1/1"},
-                maximum=MEDIA.TIMING_ROUNDING_TOLERANCE,
+                maximum=VIDEO.TIMING_ROUNDING_TOLERANCE,
             ),
             fallback,
         )
@@ -1293,16 +1300,16 @@ class ValidationTests(unittest.TestCase):
 
         target_probe["streams"][0]["duration"] = "6.293956"
         target_probe["format"]["duration"] = "6.304795"
-        self.assertIsNone(MEDIA.matching_hevc_duration_delta(
+        self.assertIsNone(VIDEO.matching_hevc_duration_delta(
             source_probe, target_probe, source_frames[-1].duration
         ))
-        errors, timing_proof = MEDIA.compare_hevc_frame_timings(
+        errors, timing_proof = VIDEO.compare_hevc_frame_timings(
             source_frames, target_frames, 0.002
         )
         self.assertTrue(any("endpoint" in error.lower() for error in errors))
         self.assertIsNone(timing_proof)
 
-        self.assertIsNone(MEDIA.matching_hevc_duration_delta(
+        self.assertIsNone(VIDEO.matching_hevc_duration_delta(
             source_probe, target_probe, float("nan")
         ))
 
@@ -1328,7 +1335,7 @@ class ValidationTests(unittest.TestCase):
             "chapters": [],
         }
 
-        errors = MEDIA.compare_video_probes(
+        errors = VIDEO.compare_video_probes(
             source,
             target,
             "hevc",
@@ -1360,7 +1367,7 @@ class ValidationTests(unittest.TestCase):
             "format": {"duration": "279.895778"},
             "chapters": [],
         }
-        errors = MEDIA.compare_video_probes(
+        errors = VIDEO.compare_video_probes(
             source, target, "hevc", expected_dimensions=(1920, 1080)
         )
         self.assertTrue(any("frame count is malformed" in error.lower() for error in errors))
@@ -1368,7 +1375,7 @@ class ValidationTests(unittest.TestCase):
         source["streams"].append(dict(source["streams"][0]))
         target["streams"].append(dict(target["streams"][0]))
         self.assertEqual(
-            MEDIA.compare_video_probes(
+            VIDEO.compare_video_probes(
                 source, target, "hevc", expected_dimensions=(1920, 1080)
             ),
             ["HEVC verification requires exactly one video stream"],
@@ -1379,10 +1386,10 @@ class ValidationTests(unittest.TestCase):
             [], 0, stdout='{"frames":[{"best_effort_timestamp_time":"0",'
             '"duration_time":"N/A"}]}', stderr=""
         )
-        with mock.patch.object(MEDIA, "require_tool", return_value="ffprobe"):
-            with mock.patch.object(MEDIA, "run", return_value=malformed):
-                with self.assertRaisesRegex(MEDIA.MediaError, "Malformed video frame timing"):
-                    MEDIA.video_frame_timings(Path("source.mp4"))
+        with mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"):
+            with mock.patch.object(VIDEO, "run", return_value=malformed):
+                with self.assertRaisesRegex(CORE.MediaError, "Malformed video frame timing"):
+                    VIDEO.video_frame_timings(Path("source.mp4"))
 
     def test_hevc_verification_requires_expected_dimensions(self) -> None:
         source = {
@@ -1401,12 +1408,12 @@ class ValidationTests(unittest.TestCase):
             "format": {"duration": "1.0"},
             "chapters": [],
         }
-        errors = MEDIA.compare_video_probes(
+        errors = VIDEO.compare_video_probes(
             source, target, "hevc", expected_dimensions=(3840, 2160)
         )
         self.assertTrue(any("Video dimensions differ" in error for error in errors))
         self.assertEqual(
-            MEDIA.compare_video_probes(
+            VIDEO.compare_video_probes(
                 source, target, "hevc", expected_dimensions=(1920, 1080)
             ),
             [],
@@ -1414,7 +1421,7 @@ class ValidationTests(unittest.TestCase):
         target["streams"][0]["sample_aspect_ratio"] = "2:1"
         self.assertTrue(any(
             "sample aspect ratio is not square" in error
-            for error in MEDIA.compare_video_probes(
+            for error in VIDEO.compare_video_probes(
                 source,
                 target,
                 "hevc",
@@ -1433,63 +1440,63 @@ class PathSafetyTests(unittest.TestCase):
         self.source.write_bytes(b"source")
 
     def test_rejects_same_file_and_existing_output(self) -> None:
-        with self.assertRaises(MEDIA.MediaError):
-            MEDIA.validate_output_path(self.source.resolve(), self.source, False)
+        with self.assertRaises(CORE.MediaError):
+            OPERATIONS.validate_output_path(self.source.resolve(), self.source, False)
         output = self.directory / "output.mp4"
         output.write_bytes(b"existing")
-        with self.assertRaises(MEDIA.MediaError):
-            MEDIA.validate_output_path(self.source.resolve(), output, False)
+        with self.assertRaises(CORE.MediaError):
+            OPERATIONS.validate_output_path(self.source.resolve(), output, False)
 
     def test_rejects_hardlink_and_symlink_outputs(self) -> None:
         hardlink = self.directory / "hardlink.mp4"
         os.link(self.source, hardlink)
-        with self.assertRaises(MEDIA.MediaError):
-            MEDIA.validate_output_path(self.source.resolve(), hardlink, True)
+        with self.assertRaises(CORE.MediaError):
+            OPERATIONS.validate_output_path(self.source.resolve(), hardlink, True)
         symlink = self.directory / "symlink.mp4"
         try:
             symlink.symlink_to(self.source)
         except OSError as error:
             self.skipTest(f"symlinks are unavailable: {error}")
-        with self.assertRaises(MEDIA.MediaError):
-            MEDIA.validate_output_path(self.source.resolve(), symlink, True)
+        with self.assertRaises(CORE.MediaError):
+            OPERATIONS.validate_output_path(self.source.resolve(), symlink, True)
 
     def test_temporary_output_exists_for_cleanup(self) -> None:
-        temporary = MEDIA.temporary_output(self.directory / "output.mp4")
+        temporary = OPERATIONS.temporary_output(self.directory / "output.mp4")
         self.addCleanup(temporary.unlink, missing_ok=True)
         self.assertTrue(temporary.is_file())
 
     def test_publication_rejects_an_output_that_appeared_with_force(self) -> None:
         output = self.directory / "output.mp4"
-        target = MEDIA.validate_output_path(self.source.resolve(), output, True)
-        temporary = MEDIA.temporary_output(output)
+        target = OPERATIONS.validate_output_path(self.source.resolve(), output, True)
+        temporary = OPERATIONS.temporary_output(output)
         self.addCleanup(temporary.unlink, missing_ok=True)
         temporary.write_bytes(b"prepared")
         output.write_bytes(b"appeared")
-        with self.assertRaisesRegex(MEDIA.MediaError, "appeared before publication"):
-            MEDIA.publish(temporary, target)
+        with self.assertRaisesRegex(CORE.MediaError, "appeared before publication"):
+            OPERATIONS.publish(temporary, target)
         self.assertEqual(output.read_bytes(), b"appeared")
 
     def test_publication_rejects_a_changed_forced_output(self) -> None:
         output = self.directory / "output.mp4"
         output.write_bytes(b"original")
-        target = MEDIA.validate_output_path(self.source.resolve(), output, True)
-        temporary = MEDIA.temporary_output(output)
+        target = OPERATIONS.validate_output_path(self.source.resolve(), output, True)
+        temporary = OPERATIONS.temporary_output(output)
         self.addCleanup(temporary.unlink, missing_ok=True)
         temporary.write_bytes(b"prepared")
         output.write_bytes(b"changed after validation")
-        with self.assertRaisesRegex(MEDIA.MediaError, "changed before publication"):
-            MEDIA.publish(temporary, target)
+        with self.assertRaisesRegex(CORE.MediaError, "changed before publication"):
+            OPERATIONS.publish(temporary, target)
         self.assertEqual(output.read_bytes(), b"changed after validation")
 
     def test_ffmpeg_transform_rejects_images(self) -> None:
         image = self.directory / "source.jpg"
         image.write_bytes(b"image")
-        with self.assertRaisesRegex(MEDIA.MediaError, "videos only"):
-            MEDIA.transform(
+        with self.assertRaisesRegex(CORE.MediaError, "videos only"):
+            OPERATIONS.transform(
                 image,
                 self.directory / "output.jpg",
                 mode="hevc",
-                overrides=MEDIA.Overrides(),
+                overrides=METADATA.Overrides(),
                 force=False,
             )
 
@@ -1501,10 +1508,10 @@ class PathSafetyTests(unittest.TestCase):
             symlink.symlink_to(target)
         except OSError as error:
             self.skipTest(f"symlinks are unavailable: {error}")
-        with self.assertRaisesRegex(MEDIA.MediaError, "symbolic-link"):
-            MEDIA.require_writable_file(symlink, "Target")
-        with self.assertRaisesRegex(MEDIA.MediaError, "symbolic-link"):
-            MEDIA.metadata_copy(self.source, symlink)
+        with self.assertRaisesRegex(CORE.MediaError, "symbolic-link"):
+            CORE.require_writable_file(symlink, "Target")
+        with self.assertRaisesRegex(CORE.MediaError, "symbolic-link"):
+            OPERATIONS.metadata_copy(self.source, symlink)
 
     def test_failed_edit_verification_does_not_change_original(self) -> None:
         image = self.directory / "source.jpg"
@@ -1513,10 +1520,10 @@ class PathSafetyTests(unittest.TestCase):
         def change_temporary(path: Path, *_: object, **__: object) -> None:
             path.write_bytes(b"changed")
 
-        with mock.patch.object(MEDIA, "apply_overrides", side_effect=change_temporary):
-            with mock.patch.object(MEDIA, "compare_metadata", return_value=["failure"]):
-                with self.assertRaisesRegex(MEDIA.MediaError, "verification failed"):
-                    MEDIA.prepare_edit(image, MEDIA.Overrides(tagadd=["test"]))
+        with mock.patch.object(OPERATIONS, "apply_overrides", side_effect=change_temporary):
+            with mock.patch.object(OPERATIONS, "compare_metadata", return_value=["failure"]):
+                with self.assertRaisesRegex(CORE.MediaError, "verification failed"):
+                    OPERATIONS.prepare_edit(image, METADATA.Overrides(tagadd=["test"]))
         self.assertEqual(image.read_bytes(), b"original")
 
     def test_batch_publication_rolls_back_on_failure(self) -> None:
@@ -1529,8 +1536,8 @@ class PathSafetyTests(unittest.TestCase):
         first_temporary.write_bytes(b"first-new")
         second_temporary.write_bytes(b"second-new")
         prepared = [
-            MEDIA.PreparedEdit(first, first_temporary, MEDIA.file_identity(first)),
-            MEDIA.PreparedEdit(second, second_temporary, MEDIA.file_identity(second)),
+            OPERATIONS.PreparedEdit(first, first_temporary, OPERATIONS.file_identity(first)),
+            OPERATIONS.PreparedEdit(second, second_temporary, OPERATIONS.file_identity(second)),
         ]
         real_replace = os.replace
 
@@ -1539,17 +1546,17 @@ class PathSafetyTests(unittest.TestCase):
                 raise OSError("simulated publication failure")
             real_replace(source, target)
 
-        with mock.patch.object(MEDIA.os, "replace", side_effect=fail_second):
-            with self.assertRaisesRegex(MEDIA.MediaError, "publication failed"):
-                MEDIA.publish_edits(prepared)
+        with mock.patch.object(OPERATIONS.os, "replace", side_effect=fail_second):
+            with self.assertRaisesRegex(CORE.MediaError, "publication failed"):
+                OPERATIONS.publish_edits(prepared)
         self.assertEqual(first.read_bytes(), b"first-old")
         self.assertEqual(second.read_bytes(), b"second-old")
 
     def test_verify_rejects_mismatched_media_kinds(self) -> None:
         image = self.directory / "source.jpg"
         image.write_bytes(b"image")
-        with self.assertRaisesRegex(MEDIA.MediaError, "both be images or both be videos"):
-            MEDIA.verify_files(image, self.source)
+        with self.assertRaisesRegex(CORE.MediaError, "both be images or both be videos"):
+            VIDEO.verify_files(image, self.source)
 
 
 class ShortInterfaceTests(unittest.TestCase):
@@ -1591,17 +1598,19 @@ class ShortInterfaceTests(unittest.TestCase):
         short_main.assert_called_once_with(["image.jpg", "-t", "context/friends"])
 
     def test_empty_edit_values_are_not_treated_as_inspection(self) -> None:
-        self.assertTrue(MEDIA.Overrides(gps="").requested)
-        with self.assertRaises(MEDIA.MediaError):
-            MEDIA.validate_overrides(MEDIA.Overrides(gps=""))
-        with mock.patch.object(MEDIA, "command_main", return_value=0) as command_main:
+        self.assertTrue(METADATA.Overrides(gps="").requested)
+        with self.assertRaises(CORE.MediaError):
+            METADATA.validate_overrides(METADATA.Overrides(gps=""))
+        with mock.patch.object(SHORT, "edit_file") as edit_file:
             self.assertEqual(SHORT.main(["image.jpg", "--gps", ""]), 0)
-        command_main.assert_called_once_with(["edit", "image.jpg", "--gps", ""])
+        edit_file.assert_called_once_with(
+            "image.jpg", METADATA.Overrides(gps="")
+        )
 
     def test_no_file_edits_current_directory(self) -> None:
-        overrides = MEDIA.Overrides(gps="51.5,12.25", tagadd=["context/friends"])
+        overrides = METADATA.Overrides(gps="51.5,12.25", tagadd=["context/friends"])
         with mock.patch.object(SHORT.Path, "cwd", return_value=Path("/tmp/example")):
-            with mock.patch.object(MEDIA, "edit_directory") as edit_directory:
+            with mock.patch.object(SHORT, "edit_directory") as edit_directory:
                 self.assertEqual(
                     SHORT.main(["-g", "51.5,12.25", "-t", "context/friends"]),
                     0,
@@ -1625,14 +1634,14 @@ class ShortInterfaceTests(unittest.TestCase):
                 symlink.symlink_to(external)
             except OSError:
                 pass
-            overrides = MEDIA.Overrides(tagadd=["context/friends"])
+            overrides = METADATA.Overrides(tagadd=["context/friends"])
             prepared = [
-                MEDIA.PreparedEdit(path, directory / f".{path.name}.prepared", (0, 0, 0, 0))
+                OPERATIONS.PreparedEdit(path, directory / f".{path.name}.prepared", (0, 0, 0, 0))
                 for path in expected
             ]
-            with mock.patch.object(MEDIA, "prepare_edit", side_effect=prepared) as prepare_edit:
-                with mock.patch.object(MEDIA, "publish_edits") as publish_edits:
-                    MEDIA.edit_directory(directory, overrides)
+            with mock.patch.object(OPERATIONS, "prepare_edit", side_effect=prepared) as prepare_edit:
+                with mock.patch.object(OPERATIONS, "publish_edits") as publish_edits:
+                    OPERATIONS.edit_directory(directory, overrides)
         self.assertEqual(
             prepare_edit.call_args_list,
             [mock.call(path, overrides) for path in expected],
@@ -1667,12 +1676,12 @@ class ShortInterfaceTests(unittest.TestCase):
         self.assertFalse(hasattr(hevc, "crf"))
         self.assertFalse(hasattr(hevc, "preset"))
         self.assertEqual(hevc.resolution, "source")
-        self.assertIsNone(MEDIA.resolution_max_long_edge(hevc.resolution, hevc.maxlongedge))
+        self.assertIsNone(VIDEO.resolution_max_long_edge(hevc.resolution, hevc.maxlongedge))
         hevc_1080p = MEDIA.build_parser().parse_args([
             "hevc", "input.mp4", "output.mp4", "-r", "1080p",
         ])
         self.assertEqual(
-            MEDIA.resolution_max_long_edge(
+            VIDEO.resolution_max_long_edge(
                 hevc_1080p.resolution, hevc_1080p.maxlongedge
             ),
             1920,
@@ -1693,7 +1702,7 @@ class ShortInterfaceTests(unittest.TestCase):
         ])
         self.assertEqual(verify.mode, "hevc")
         self.assertEqual(
-            MEDIA.resolution_max_long_edge(verify.resolution, verify.maxlongedge),
+            VIDEO.resolution_max_long_edge(verify.resolution, verify.maxlongedge),
             1920,
         )
         rotated_verify = MEDIA.build_parser().parse_args([
@@ -1714,35 +1723,35 @@ class BoxTests(unittest.TestCase):
     def test_faststart_and_xiaomi_detection(self) -> None:
         children = box(b"mvhd") + box(b"meta", b"com.xiaomi.product.marketname")
         path = self.write_mp4(box(b"ftyp") + box(b"moov", children) + box(b"mdat"))
-        layout = MEDIA.mp4_layout(path)
+        layout = MP4.mp4_layout(path)
         self.assertTrue(layout.faststart)
         self.assertFalse(layout.fragmented)
-        self.assertTrue(MEDIA.detects_xiaomi(path, layout))
+        self.assertTrue(MP4.detects_xiaomi(path, layout))
 
     def test_xiaomi_detection_in_udta(self) -> None:
         children = box(b"mvhd") + box(b"udta", b"com.android.manufacturer")
         path = self.write_mp4(box(b"ftyp") + box(b"moov", children) + box(b"mdat"))
-        self.assertTrue(MEDIA.detects_xiaomi(path))
+        self.assertTrue(MP4.detects_xiaomi(path))
 
     def test_non_faststart_and_fragmented(self) -> None:
         path = self.write_mp4(box(b"ftyp") + box(b"mdat") + box(b"moov", box(b"mvhd")))
-        self.assertFalse(MEDIA.mp4_layout(path).faststart)
+        self.assertFalse(MP4.mp4_layout(path).faststart)
         fragmented = self.write_mp4(
             box(b"ftyp") + box(b"moov", box(b"mvhd")) + box(b"moof") + box(b"mdat")
         )
-        self.assertIsNone(MEDIA.mp4_layout(fragmented).faststart)
+        self.assertIsNone(MP4.mp4_layout(fragmented).faststart)
 
     def test_extended_box_and_zero_sized_box(self) -> None:
         extended = self.write_mp4(box(b"free", b"1234", extended=True))
-        parsed = MEDIA.read_boxes(extended)
+        parsed = MP4.read_boxes(extended)
         self.assertEqual((parsed[0].header_size, parsed[0].size), (16, 20))
         zero = self.write_mp4(struct.pack(">I4s", 0, b"mdat") + b"payload")
-        self.assertEqual(MEDIA.read_boxes(zero)[0].size, zero.stat().st_size)
+        self.assertEqual(MP4.read_boxes(zero)[0].size, zero.stat().st_size)
 
     def test_malformed_box_fails(self) -> None:
         path = self.write_mp4(struct.pack(">I4s", 100, b"free"))
-        with self.assertRaises(MEDIA.MediaError):
-            MEDIA.read_boxes(path)
+        with self.assertRaises(CORE.MediaError):
+            MP4.read_boxes(path)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is unavailable")
@@ -1761,31 +1770,31 @@ class IntegrationTests(unittest.TestCase):
                 ],
                 check=True,
             )
-            tkhd = MEDIA.video_track_tkhd(source)
+            tkhd = MP4.video_track_tkhd(source)
             with source.open("r+b") as stream:
-                stream.seek(MEDIA.tkhd_matrix_offset(source, tkhd))
+                stream.seek(MP4.tkhd_matrix_offset(source, tkhd))
                 stream.write(struct.pack(
                     ">9i", 0, 65536, 0, -65536, 0, 0, 48 * 65536, 0, 1 << 30
                 ))
-            MEDIA.transform(
-                source, output, mode="remux", overrides=MEDIA.Overrides(),
+            OPERATIONS.transform(
+                source, output, mode="remux", overrides=METADATA.Overrides(),
                 force=False, rotation=-90,
             )
-            source_probe = MEDIA.probe(source)
-            output_probe = MEDIA.probe(output)
-            self.assertTrue(MEDIA.rotation_matches(
-                MEDIA.validated_stream_rotation(MEDIA.video_streams(output_probe)[0]),
+            source_probe = VIDEO.probe(source)
+            output_probe = VIDEO.probe(output)
+            self.assertTrue(MP4.rotation_matches(
+                MP4.validated_stream_rotation(VIDEO.video_streams(output_probe)[0]),
                 -90,
             ))
-            MEDIA.verify_files(
+            VIDEO.verify_files(
                 source, output, mode="remux", expected_rotation=-90
             )
             self.assertEqual(
-                MEDIA.remux_packet_digests(
-                    source, MEDIA.stream_indexes(source_probe)
+                VIDEO.remux_packet_digests(
+                    source, VIDEO.stream_indexes(source_probe)
                 ),
-                MEDIA.remux_packet_digests(
-                    output, MEDIA.stream_indexes(output_probe)
+                VIDEO.remux_packet_digests(
+                    output, VIDEO.stream_indexes(output_probe)
                 ),
             )
 
@@ -1801,8 +1810,8 @@ class IntegrationTests(unittest.TestCase):
                 ],
                 check=True,
             )
-            MEDIA.transform(
-                source, output, mode="remux", overrides=MEDIA.Overrides(), force=False
+            OPERATIONS.transform(
+                source, output, mode="remux", overrides=METADATA.Overrides(), force=False
             )
             self.assertEqual(source.read_bytes(), output.read_bytes())
 
@@ -1825,28 +1834,28 @@ class IntegrationTests(unittest.TestCase):
                 ],
                 check=True,
             )
-            self.assertFalse(MEDIA.mp4_layout(source).faststart)
+            self.assertFalse(MP4.mp4_layout(source).faststart)
 
             with mock.patch.object(
-                MEDIA, "ffmpeg_run", side_effect=AssertionError("unexpected remux")
+                OPERATIONS, "ffmpeg_run", side_effect=AssertionError("unexpected remux")
             ):
-                MEDIA.transform(
+                OPERATIONS.transform(
                     source,
                     output,
                     mode="remux",
-                    overrides=MEDIA.Overrides(),
+                    overrides=METADATA.Overrides(),
                     force=False,
                 )
 
-            self.assertTrue(MEDIA.mp4_layout(output).faststart)
-            source_probe = MEDIA.probe(source)
-            output_probe = MEDIA.probe(output)
+            self.assertTrue(MP4.mp4_layout(output).faststart)
+            source_probe = VIDEO.probe(source)
+            output_probe = VIDEO.probe(output)
             self.assertEqual(
-                MEDIA.remux_packet_digests(
-                    source, MEDIA.stream_indexes(source_probe)
+                VIDEO.remux_packet_digests(
+                    source, VIDEO.stream_indexes(source_probe)
                 ),
-                MEDIA.remux_packet_digests(
-                    output, MEDIA.stream_indexes(output_probe)
+                VIDEO.remux_packet_digests(
+                    output, VIDEO.stream_indexes(output_probe)
                 ),
             )
 
@@ -1871,17 +1880,17 @@ class IntegrationTests(unittest.TestCase):
             )
             atom.write_bytes(box(b"udta", box(b"XMiA", b"com.android.synthetic")))
             edit_arguments = ["mp4edit"]
-            if MEDIA.direct_boxes(MEDIA.mp4_layout(base), "udta"):
+            if MP4.direct_boxes(MP4.mp4_layout(base), "udta"):
                 edit_arguments.extend(["--remove", "moov/udta"])
             edit_arguments.extend(["--insert", f"moov:{atom}", str(base), str(source)])
             subprocess.run(edit_arguments, check=True)
-            self.assertTrue(MEDIA.detects_xiaomi(source))
-            source_udta = MEDIA.direct_boxes(MEDIA.mp4_layout(source), "udta")[0]
-            MEDIA.transform(
-                source, output, mode="remux", overrides=MEDIA.Overrides(), force=False
+            self.assertTrue(MP4.detects_xiaomi(source))
+            source_udta = MP4.direct_boxes(MP4.mp4_layout(source), "udta")[0]
+            OPERATIONS.transform(
+                source, output, mode="remux", overrides=METADATA.Overrides(), force=False
             )
-            output_udta = MEDIA.direct_boxes(MEDIA.mp4_layout(output), "udta")[0]
-            self.assertEqual(MEDIA.box_hash(output, output_udta), MEDIA.box_hash(source, source_udta))
+            output_udta = MP4.direct_boxes(MP4.mp4_layout(output), "udta")[0]
+            self.assertEqual(MP4.box_hash(output, output_udta), MP4.box_hash(source, source_udta))
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_hevc_conversion_preserves_audio_and_timing(self) -> None:
@@ -1902,24 +1911,24 @@ class IntegrationTests(unittest.TestCase):
                 check=True,
             )
             pad_mp4(source)
-            MEDIA.transform(
+            OPERATIONS.transform(
                 source,
                 output,
                 mode="hevc",
-                overrides=MEDIA.Overrides(),
+                overrides=METADATA.Overrides(),
                 force=False,
                 max_long_edge=32,
             )
-            streams = MEDIA.probe(output)["streams"]
+            streams = VIDEO.probe(output)["streams"]
             self.assertEqual([stream["codec_type"] for stream in streams], ["video", "audio"])
             self.assertEqual(streams[0]["codec_name"], "hevc")
-            self.assertEqual(MEDIA.effective_dimensions(streams[0]), (32, 24))
+            self.assertEqual(VIDEO.effective_dimensions(streams[0]), (32, 24))
             self.assertEqual(
-                [streams[0].get(field) for field in MEDIA.COLOR_FIELDS],
+                [streams[0].get(field) for field in VIDEO.COLOR_FIELDS],
                 ["tv", "bt709", "bt709", "bt709", "left"],
             )
             self.assertEqual(streams[1]["codec_name"], "aac")
-            MEDIA.verify_files(source, output, max_long_edge=32)
+            VIDEO.verify_files(source, output, max_long_edge=32)
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_hevc_conversion_preserves_variable_frame_timing(self) -> None:
@@ -1942,11 +1951,11 @@ class IntegrationTests(unittest.TestCase):
                 check=True,
             )
             pad_mp4(source)
-            MEDIA.transform(
-                source, output, mode="hevc", overrides=MEDIA.Overrides(), force=False
+            OPERATIONS.transform(
+                source, output, mode="hevc", overrides=METADATA.Overrides(), force=False
             )
-            source_frames = MEDIA.video_frame_timings(source)
-            output_frames = MEDIA.video_frame_timings(output)
+            source_frames = VIDEO.video_frame_timings(source)
+            output_frames = VIDEO.video_frame_timings(output)
             self.assertEqual(
                 [frame.timestamp for frame in output_frames],
                 [frame.timestamp for frame in source_frames],
@@ -1967,20 +1976,20 @@ class IntegrationTests(unittest.TestCase):
                 check=True,
             )
             pad_mp4(source)
-            MEDIA.transform(
+            OPERATIONS.transform(
                 source,
                 output,
                 mode="hevc",
-                overrides=MEDIA.Overrides(),
+                overrides=METADATA.Overrides(),
                 force=False,
                 max_long_edge=32,
             )
-            output_stream = MEDIA.video_stream(MEDIA.probe(output))
+            output_stream = VIDEO.video_stream(VIDEO.probe(output))
             self.assertIsNotNone(output_stream)
             assert output_stream is not None
             self.assertEqual(output_stream["codec_name"], "hevc")
-            self.assertEqual(MEDIA.effective_dimensions(output_stream), (32, 24))
-            MEDIA.verify_files(source, output, max_long_edge=32)
+            self.assertEqual(VIDEO.effective_dimensions(output_stream), (32, 24))
+            VIDEO.verify_files(source, output, max_long_edge=32)
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_scaled_hevc_normalizes_anamorphic_video(self) -> None:
@@ -2001,23 +2010,23 @@ class IntegrationTests(unittest.TestCase):
                 check=True,
             )
             pad_mp4(source)
-            MEDIA.transform(
+            OPERATIONS.transform(
                 source,
                 output,
                 mode="hevc",
-                overrides=MEDIA.Overrides(),
+                overrides=METADATA.Overrides(),
                 force=False,
                 max_long_edge=96,
             )
-            source_stream = MEDIA.video_stream(MEDIA.probe(source))
-            output_stream = MEDIA.video_stream(MEDIA.probe(output))
+            source_stream = VIDEO.video_stream(VIDEO.probe(source))
+            output_stream = VIDEO.video_stream(VIDEO.probe(output))
             self.assertIsNotNone(source_stream)
             self.assertIsNotNone(output_stream)
             assert source_stream is not None and output_stream is not None
-            self.assertEqual(MEDIA.sample_aspect_ratio(source_stream), Fraction(2))
-            self.assertEqual(MEDIA.effective_dimensions(output_stream), (96, 32))
-            self.assertEqual(MEDIA.sample_aspect_ratio(output_stream), Fraction(1))
-            MEDIA.verify_files(source, output, max_long_edge=96)
+            self.assertEqual(VIDEO.sample_aspect_ratio(source_stream), Fraction(2))
+            self.assertEqual(VIDEO.effective_dimensions(output_stream), (96, 32))
+            self.assertEqual(VIDEO.sample_aspect_ratio(output_stream), Fraction(1))
+            VIDEO.verify_files(source, output, max_long_edge=96)
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_image_edit_and_metadata_copy_restore_metadata(self) -> None:
@@ -2045,21 +2054,21 @@ class IntegrationTests(unittest.TestCase):
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
-            overrides = MEDIA.Overrides(
+            overrides = METADATA.Overrides(
                 gps="51.036703,12.109936",
                 date="2026-08-19 14:05",
                 tagadd=["activities/bouldering", "events/test"],
             )
-            MEDIA.edit_file(source, overrides)
-            MEDIA.metadata_copy(source, output)
-            MEDIA.verify_files(source, output, mode="copy")
-            metadata = MEDIA.exif_json(output)
-            self.assertEqual(MEDIA.current_tags(metadata), overrides.tagadd)
-            self.assertEqual(MEDIA.gps_value(metadata), (51.036703, 12.109936))
+            OPERATIONS.edit_file(source, overrides)
+            OPERATIONS.metadata_copy(source, output)
+            VIDEO.verify_files(source, output, mode="copy")
+            metadata = METADATA.exif_json(output)
+            self.assertEqual(METADATA.current_tags(metadata), overrides.tagadd)
+            self.assertEqual(METADATA.gps_value(metadata), (51.036703, 12.109936))
             self.assertTrue(
-                MEDIA.capture_date(metadata, "image").startswith("2026:08:19 14:05:00")
+                METADATA.capture_date(metadata, "image").startswith("2026:08:19 14:05:00")
             )
-            self.assertEqual(MEDIA.camera_values(metadata), MEDIA.camera_values(MEDIA.exif_json(source)))
+            self.assertEqual(METADATA.camera_values(metadata), METADATA.camera_values(METADATA.exif_json(source)))
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_video_edit_accepts_an_explicit_capture_time(self) -> None:
@@ -2074,9 +2083,9 @@ class IntegrationTests(unittest.TestCase):
                 check=True,
             )
             capture_time = "2026-08-19 14:05"
-            MEDIA.edit_file(video, MEDIA.Overrides(date=capture_time))
-            self.assertTrue(MEDIA.is_expected_capture_date(
-                MEDIA.capture_date(MEDIA.exif_json(video), "video"),
+            OPERATIONS.edit_file(video, METADATA.Overrides(date=capture_time))
+            self.assertTrue(METADATA.is_expected_capture_date(
+                METADATA.capture_date(METADATA.exif_json(video), "video"),
                 capture_time,
                 "video",
             ))
@@ -2104,15 +2113,15 @@ class IntegrationTests(unittest.TestCase):
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
-            MEDIA.edit_file(
+            OPERATIONS.edit_file(
                 image,
-                MEDIA.Overrides(gps="51.5,-12.25", date="2026-08-20"),
+                METADATA.Overrides(gps="51.5,-12.25", date="2026-08-20"),
             )
-            metadata = MEDIA.exif_json(image)
-            self.assertEqual(MEDIA.gps_representations(metadata, "image"), {"XMP-exif"})
-            self.assertEqual(MEDIA.gps_value(metadata), (51.5, -12.25))
+            metadata = METADATA.exif_json(image)
+            self.assertEqual(METADATA.gps_representations(metadata, "image"), {"XMP-exif"})
+            self.assertEqual(METADATA.gps_value(metadata), (51.5, -12.25))
             self.assertEqual(
-                set(MEDIA.image_date_values(metadata)),
+                set(METADATA.image_date_values(metadata)),
                 {
                     "XMP-exif:DateTimeOriginal", "XMP-xmp:CreateDate",
                     "XMP-photoshop:DateCreated",
@@ -2120,7 +2129,7 @@ class IntegrationTests(unittest.TestCase):
             )
             self.assertTrue(all(
                 value.startswith("2026:08:20 12:00:00")
-                for value in MEDIA.image_date_values(metadata).values()
+                for value in METADATA.image_date_values(metadata).values()
             ))
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
@@ -2145,10 +2154,10 @@ class IntegrationTests(unittest.TestCase):
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
-            MEDIA.metadata_copy(source, target)
-            metadata = MEDIA.exif_json(target)
-            self.assertEqual(MEDIA.camera_values(metadata), {})
-            self.assertEqual(MEDIA.date_values(metadata, "image"), {})
+            OPERATIONS.metadata_copy(source, target)
+            metadata = METADATA.exif_json(target)
+            self.assertEqual(METADATA.camera_values(metadata), {})
+            self.assertEqual(METADATA.date_values(metadata, "image"), {})
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_video_remux_preserves_one_gps_representation(self) -> None:
@@ -2171,16 +2180,16 @@ class IntegrationTests(unittest.TestCase):
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
-            MEDIA.transform(
+            OPERATIONS.transform(
                 source,
                 output,
                 mode="remux",
-                overrides=MEDIA.Overrides(),
+                overrides=METADATA.Overrides(),
                 force=False,
             )
-            source_metadata = MEDIA.exif_json(source)
-            output_metadata = MEDIA.exif_json(output)
-            self.assertEqual(MEDIA.gps_groups(output_metadata), MEDIA.gps_groups(source_metadata))
+            source_metadata = METADATA.exif_json(source)
+            output_metadata = METADATA.exif_json(output)
+            self.assertEqual(METADATA.gps_groups(output_metadata), METADATA.gps_groups(source_metadata))
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_metadata_copy_replaces_target_only_video_metadata(self) -> None:
@@ -2205,16 +2214,16 @@ class IntegrationTests(unittest.TestCase):
                 check=True,
                 stdout=subprocess.DEVNULL,
             )
-            MEDIA.metadata_copy(source, target)
-            source_metadata = MEDIA.exif_json(source)
-            target_metadata = MEDIA.exif_json(target)
+            OPERATIONS.metadata_copy(source, target)
+            source_metadata = METADATA.exif_json(source)
+            target_metadata = METADATA.exif_json(target)
             self.assertEqual(
-                MEDIA.date_values(target_metadata, "video"),
-                MEDIA.date_values(source_metadata, "video"),
+                METADATA.date_values(target_metadata, "video"),
+                METADATA.date_values(source_metadata, "video"),
             )
             self.assertEqual(
-                MEDIA.camera_values(target_metadata),
-                MEDIA.camera_values(source_metadata),
+                METADATA.camera_values(target_metadata),
+                METADATA.camera_values(source_metadata),
             )
 
 
@@ -2225,25 +2234,25 @@ class XiaomiIntegrationTests(unittest.TestCase):
             if shutil.which(tool) is None:
                 self.skipTest(f"{tool} is unavailable")
         source = Path(os.environ["MEDIA_XIAOMI_FIXTURE"]).resolve()
-        before_hash = MEDIA.file_hash(source)
+        before_hash = METADATA.file_hash(source)
         before_stat = source.stat()
-        source_layout = MEDIA.mp4_layout(source)
+        source_layout = MP4.mp4_layout(source)
         expected = {
-            kind: MEDIA.box_hash(source, MEDIA.direct_boxes(source_layout, kind)[0])
+            kind: MP4.box_hash(source, MP4.direct_boxes(source_layout, kind)[0])
             for kind in ("udta", "meta")
         }
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "restored.mp4"
-            MEDIA.transform(
+            OPERATIONS.transform(
                 source,
                 output,
                 mode="remux",
-                overrides=MEDIA.Overrides(),
+                overrides=METADATA.Overrides(),
                 force=False,
             )
-            output_layout = MEDIA.mp4_layout(output)
+            output_layout = MP4.mp4_layout(output)
             for kind, digest in expected.items():
-                self.assertEqual(MEDIA.box_hash(output, MEDIA.direct_boxes(output_layout, kind)[0]), digest)
+                self.assertEqual(MP4.box_hash(output, MP4.direct_boxes(output_layout, kind)[0]), digest)
             validation = subprocess.run(
                 ["exiftool", "-validate", "-warning", "-error", "-s", str(output)],
                 check=True,
@@ -2253,32 +2262,32 @@ class XiaomiIntegrationTests(unittest.TestCase):
             self.assertIn("OK", validation.stdout)
 
             overridden = Path(temporary) / "overridden.mp4"
-            overrides = MEDIA.Overrides(
+            overrides = METADATA.Overrides(
                 gps="51.036703,12.109936",
                 date="2026-08-20",
                 tagadd=["tests/override"],
             )
-            MEDIA.transform(
+            OPERATIONS.transform(
                 source,
                 overridden,
                 mode="remux",
                 overrides=overrides,
                 force=False,
             )
-            overridden_layout = MEDIA.mp4_layout(overridden)
+            overridden_layout = MP4.mp4_layout(overridden)
             self.assertEqual(
-                MEDIA.box_hash(overridden, MEDIA.direct_boxes(overridden_layout, "meta")[0]),
+                MP4.box_hash(overridden, MP4.direct_boxes(overridden_layout, "meta")[0]),
                 expected["meta"],
             )
-            metadata = MEDIA.exif_json(overridden)
-            self.assertEqual(MEDIA.gps_value(metadata), (51.036703, 12.109936))
+            metadata = METADATA.exif_json(overridden)
+            self.assertEqual(METADATA.gps_value(metadata), (51.036703, 12.109936))
             self.assertTrue(
-                MEDIA.is_expected_capture_date(
-                    MEDIA.capture_date(metadata, "video"), "2026-08-20", "video"
+                METADATA.is_expected_capture_date(
+                    METADATA.capture_date(metadata, "video"), "2026-08-20", "video"
                 )
             )
-            self.assertIn("tests/override", MEDIA.current_tags(metadata))
-        self.assertEqual(MEDIA.file_hash(source), before_hash)
+            self.assertIn("tests/override", METADATA.current_tags(metadata))
+        self.assertEqual(METADATA.file_hash(source), before_hash)
         after_stat = source.stat()
         self.assertEqual(after_stat.st_mtime_ns, before_stat.st_mtime_ns)
         self.assertEqual(after_stat.st_size, before_stat.st_size)

@@ -1,0 +1,629 @@
+"""Atomic media transforms, publication, editing, and archive commands."""
+
+from __future__ import annotations
+
+import datetime as dt
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Sequence
+
+from .core import (
+    IMAGE_EXTENSIONS,
+    MEDIA_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+    MediaError,
+    media_kind,
+    require_file,
+    require_tool,
+    require_writable_file,
+    run,
+)
+from .metadata import (
+    IMPORTANT_TAGS,
+    AtomBaseline,
+    Overrides,
+    apply_overrides,
+    copy_metadata_with_exiftool,
+    exif_json,
+    has_valid_gps,
+    restore_xiaomi_atoms,
+    validate_overrides,
+    verify_final_atoms,
+)
+from .mp4 import (
+    detects_xiaomi,
+    mp4_layout,
+    set_display_rotation_matrix,
+    stream_rotation,
+    validate_display_matrix,
+    validate_remux_rotation,
+    validated_stream_rotation,
+)
+from .video import (
+    COLOR_FIELDS,
+    assert_hevc_supported,
+    compare_metadata,
+    effective_dimensions,
+    expected_hevc_dimensions,
+    hevc_arguments,
+    numeric_time,
+    probe,
+    remux_arguments,
+    verify_files,
+    video_stream,
+    video_streams,
+)
+
+FILENAME_TIMESTAMP = re.compile(r"(\d{8})_(\d{6})")
+
+
+@dataclass(frozen=True)
+class PreparedEdit:
+    path: Path
+    temporary: Path
+    identity: tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
+class OutputTarget:
+    path: Path
+    identity: tuple[int, int, int, int] | None
+
+
+def validate_output_path(
+    source: Path, value: str | Path, force: bool
+) -> OutputTarget:
+    requested = Path(value).expanduser()
+    output = requested.parent.resolve() / requested.name
+    exists = os.path.lexists(output)
+    if exists and output.is_symlink():
+        raise MediaError(f"Refusing a symbolic-link output: {output}")
+    if output == source or (output.exists() and os.path.samefile(source, output)):
+        raise MediaError("Source and output must be different files.")
+    if exists and not output.is_file():
+        raise MediaError(f"Output is not a regular file: {output}")
+    if exists and not force:
+        raise MediaError(f"Output already exists; use --force to replace it: {output}")
+    if not output.parent.is_dir():
+        raise MediaError(f"Output directory does not exist: {output.parent}")
+    return OutputTarget(output, file_identity(output) if exists else None)
+
+
+def temporary_output(output: Path) -> Path:
+    descriptor, name = tempfile.mkstemp(
+        prefix=f".{output.stem}.media-", suffix=output.suffix, dir=output.parent
+    )
+    os.close(descriptor)
+    return Path(name)
+
+
+def publish(temporary: Path, target: OutputTarget) -> None:
+    output = target.path
+    if target.identity is None:
+        if os.path.lexists(output):
+            raise MediaError(
+                f"Output appeared before publication; refusing to replace it: {output}"
+            )
+    elif (
+        output.is_symlink()
+        or not output.is_file()
+        or file_identity(output) != target.identity
+    ):
+        raise MediaError(f"Output changed before publication: {output}")
+    os.replace(temporary, output)
+
+
+def format_elapsed(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+
+def parse_ffmpeg_time(value: str | None) -> float | None:
+    if value is None:
+        return None
+    match = re.fullmatch(r"(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)", value.strip())
+    if match is None:
+        return None
+    hours, minutes, seconds = match.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
+def estimated_remaining(
+    duration_seconds: float | None,
+    processed_time: str | None,
+    speed: str | None,
+) -> float | None:
+    processed_seconds = parse_ffmpeg_time(processed_time)
+    speed_text = (speed or "").strip()
+    speed_value = numeric_time(speed_text[:-1] if speed_text.endswith("x") else speed_text)
+    if (
+        duration_seconds is None
+        or duration_seconds <= 0
+        or processed_seconds is None
+        or speed_value is None
+        or speed_value <= 0
+    ):
+        return None
+    return max(0.0, duration_seconds - processed_seconds) / speed_value
+
+
+def ffmpeg_run(
+    arguments: Sequence[str],
+    *,
+    label: str = "Processing",
+    duration_seconds: float | None = None,
+    show_eta: bool = False,
+) -> None:
+    command = [
+        require_tool("ffmpeg"), "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-stats_period", "1", "-progress", "pipe:2", "-nostats", *arguments,
+    ]
+    print(f"FFmpeg: {shlex.join(command)}")
+    started = time.monotonic()
+    progress: dict[str, str] = {}
+    diagnostics: list[str] = []
+    interactive = sys.stderr.isatty()
+    terminal_width = max(1, shutil.get_terminal_size(fallback=(120, 24)).columns - 1)
+    progress_keys = {
+        "bitrate", "drop_frames", "dup_frames", "fps", "frame", "out_time",
+        "out_time_ms", "out_time_us", "progress", "speed", "total_size",
+    }
+    try:
+        process = subprocess.Popen(
+            command,
+            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            bufsize=1,
+        )
+    except OSError as error:
+        raise MediaError(f"Could not run {command[0]}: {error}") from error
+
+    assert process.stderr is not None
+    try:
+        for raw_line in process.stderr:
+            line = raw_line.rstrip("\r\n")
+            key, separator, value = line.partition("=")
+            if separator and key in progress_keys:
+                progress[key] = value
+                if key == "progress":
+                    parts = [f"{label}: elapsed {format_elapsed(time.monotonic() - started)}"]
+                    if show_eta:
+                        remaining = estimated_remaining(
+                            duration_seconds, progress.get("out_time"), progress.get("speed")
+                        )
+                        parts.append(
+                            f"eta {format_elapsed(remaining) if remaining is not None else '--:--:--'}"
+                        )
+                    if progress.get("out_time") not in {None, "N/A"}:
+                        media_seconds = parse_ffmpeg_time(progress["out_time"])
+                        if media_seconds is not None:
+                            parts.append(f"media {format_elapsed(media_seconds)}")
+                    for name, display in (("frame", "frame"), ("fps", "fps"), ("speed", "speed")):
+                        if progress.get(name) not in {None, "N/A"}:
+                            parts.append(f"{display} {progress[name]}")
+                    status = " | ".join(parts)
+                    if interactive:
+                        visible_status = status[:terminal_width]
+                        print(
+                            f"\x1b[2K\r{visible_status}",
+                            end="",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+            elif line:
+                diagnostics.append(line)
+    finally:
+        process.stderr.close()
+
+    returncode = process.wait()
+    final = f"{label} {'complete' if returncode == 0 else 'failed'}: elapsed {format_elapsed(time.monotonic() - started)}"
+    prefix = "\x1b[2K\r" if interactive else ""
+    print(f"{prefix}{final}", file=sys.stderr, flush=True)
+    if returncode:
+        detail = "\n".join(diagnostics[-50:]).strip()
+        raise MediaError(
+            f"Command failed ({returncode}): {shlex.join(command)}"
+            + (f"\n{detail}" if detail else "")
+        )
+
+
+def format_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if value < 1024 or unit == "TiB":
+            return f"{value:.0f} {unit}" if unit == "B" else f"{value:.2f} {unit}"
+        value /= 1024
+    raise AssertionError("unreachable")
+
+
+def size_summary(source_size: int, output_size: int) -> str:
+    if source_size <= 0:
+        change = "change unavailable"
+    else:
+        percentage = abs(output_size - source_size) * 100 / source_size
+        direction = "smaller" if output_size < source_size else "larger"
+        change = f"{percentage:.1f}% {direction}" if output_size != source_size else "same size"
+    return f"Size: {format_size(source_size)} -> {format_size(output_size)} ({change})"
+
+
+def transform(
+    source_value: str | Path,
+    output_value: str | Path,
+    *,
+    mode: str,
+    overrides: Overrides,
+    force: bool,
+    max_long_edge: int | None = None,
+    rotation: int | None = None,
+) -> None:
+    source = require_file(source_value, "Source")
+    source_kind = media_kind(source)
+    if source_kind != "video":
+        raise MediaError("FFmpeg transformations support videos only.")
+    target = validate_output_path(source, output_value, force)
+    output = target.path
+    if media_kind(output) != source_kind:
+        raise MediaError("Input and output must both be images or both be videos.")
+    validate_overrides(overrides)
+    validate_remux_rotation(rotation)
+    if rotation is not None and mode != "remux":
+        raise MediaError("--rotate is only supported by remux.")
+    if rotation is not None:
+        source_videos = video_streams(probe(source))
+        if len(source_videos) != 1:
+            raise MediaError("--rotate requires exactly one video stream.")
+        validated_stream_rotation(source_videos[0])
+        validate_display_matrix(source_videos[0])
+    temporary = temporary_output(output)
+    baseline: AtomBaseline | None = None
+    expected_dimensions: tuple[int, int] | None = None
+    try:
+        layout = mp4_layout(source) if source.suffix.lower() in VIDEO_EXTENSIONS else None
+        xiaomi = bool(layout and detects_xiaomi(source, layout))
+        rotation_only = (
+            mode == "remux"
+            and rotation is not None
+            and not overrides.requested
+            and layout is not None
+            and layout.faststart is True
+            and source.suffix.lower() == output.suffix.lower()
+        )
+        skip = (
+            mode == "remux" and layout is not None and layout.faststart is True
+            and source.suffix.lower() == output.suffix.lower() and not overrides.requested
+            and rotation is None
+        )
+        qt_faststart = shutil.which("qt-faststart")
+        relocate_faststart = (
+            mode == "remux"
+            and layout is not None
+            and layout.faststart is False
+            and source.suffix.lower() == ".mp4"
+            and output.suffix.lower() == ".mp4"
+            and not overrides.requested
+            and rotation is None
+            and qt_faststart is not None
+        )
+        if rotation_only:
+            shutil.copyfile(source, temporary)
+            assert rotation is not None
+            set_display_rotation_matrix(temporary, rotation)
+            print("Rotation metadata updated without re-encoding.")
+        elif skip:
+            print("Remux skipped: source is already faststart.")
+            shutil.copyfile(source, temporary)
+        elif relocate_faststart:
+            assert qt_faststart is not None
+            run([qt_faststart, str(source), str(temporary)])
+            probe(temporary)
+            print("Faststart relocation complete.")
+        else:
+            if xiaomi:
+                require_tool("mp4extract")
+                require_tool("mp4edit")
+            duration_seconds: float | None = None
+            if mode == "remux":
+                arguments = remux_arguments(source, temporary, rotation)
+            elif mode == "hevc":
+                source_probe = probe(source)
+                duration_seconds = numeric_time(source_probe.get("format", {}).get("duration"))
+                if max_long_edge is not None and max_long_edge < 2:
+                    raise MediaError("--maxlongedge must be at least 2 pixels.")
+                source_stream = video_stream(source_probe)
+                assert source_stream is not None
+                expected_dimensions = expected_hevc_dimensions(source_stream, max_long_edge)
+                assert_hevc_supported(source_probe, max_long_edge=max_long_edge)
+                arguments = hevc_arguments(
+                    source,
+                    temporary,
+                    max_long_edge,
+                    source_stream=source_stream,
+                )
+            else:
+                raise MediaError(f"Unknown transform mode: {mode}")
+            ffmpeg_run(
+                arguments,
+                label="Encoding" if mode == "hevc" else "Remuxing",
+                duration_seconds=duration_seconds,
+                show_eta=mode == "hevc",
+            )
+            probe(temporary)
+            copy_metadata_with_exiftool(source, temporary)
+            if xiaomi:
+                baseline = restore_xiaomi_atoms(source, temporary)
+            apply_overrides(temporary, overrides, direct_edit=False)
+            if baseline:
+                verify_final_atoms(source, temporary, baseline, overrides)
+        verify_files(
+            source,
+            temporary,
+            overrides=overrides,
+            mode=mode,
+            expected_dimensions=expected_dimensions,
+            max_long_edge=max_long_edge,
+            expected_rotation=rotation,
+        )
+        source_size, output_size = source.stat().st_size, temporary.stat().st_size
+        if mode == "hevc" and output_size >= source_size:
+            raise MediaError(
+                "HEVC output is not smaller; refusing to publish. "
+                + size_summary(source_size, output_size)
+            )
+        publish(temporary, target)
+        print(f"Output: {output}")
+        if mode == "hevc":
+            print(size_summary(source_size, output_size))
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def metadata_copy(source_value: str | Path, target_value: str | Path) -> None:
+    source = require_file(source_value, "Source")
+    target = require_writable_file(target_value, "Target")
+    if source == target or os.path.samefile(source, target):
+        raise MediaError("Source and target must be different files.")
+    if media_kind(source) != media_kind(target):
+        raise MediaError("Source and target must both be images or both be videos.")
+    target_identity = file_identity(target)
+    temporary = temporary_output(target)
+    try:
+        shutil.copy2(target, temporary)
+        copy_metadata_with_exiftool(source, temporary)
+        baseline = None
+        if source.suffix.lower() in VIDEO_EXTENSIONS and detects_xiaomi(source):
+            baseline = restore_xiaomi_atoms(source, temporary)
+        if baseline:
+            verify_final_atoms(source, temporary, baseline, Overrides())
+        verify_files(source, temporary, mode="copy")
+        if target.is_symlink() or file_identity(target) != target_identity:
+            raise MediaError(f"Target changed before publication: {target}")
+        os.replace(temporary, target)
+        print(f"Metadata copied to: {target}")
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def file_identity(path: Path) -> tuple[int, int, int, int]:
+    stat = path.stat(follow_symlinks=False)
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
+    path = require_writable_file(path_value)
+    media_kind(path)
+    validate_overrides(overrides)
+    if not overrides.requested:
+        raise MediaError("media edit requires at least one metadata change.")
+    identity = file_identity(path)
+    temporary = temporary_output(path)
+    try:
+        shutil.copy2(path, temporary)
+        apply_overrides(temporary, overrides, direct_edit=False)
+        errors = compare_metadata(path, temporary, overrides, mode="edit")
+        if errors:
+            raise MediaError("Metadata edit verification failed:\n  - " + "\n  - ".join(errors))
+        return PreparedEdit(path, temporary, identity)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
+    backups: list[tuple[Path, Path]] = []
+    try:
+        for item in prepared:
+            if item.path.is_symlink() or file_identity(item.path) != item.identity:
+                raise MediaError(f"File changed before publication: {item.path}")
+            backup = temporary_output(item.path)
+            os.replace(item.path, backup)
+            backups.append((item.path, backup))
+            os.replace(item.temporary, item.path)
+    except BaseException as error:
+        rollback_errors: list[str] = []
+        for path, backup in reversed(backups):
+            try:
+                os.replace(backup, path)
+            except OSError as rollback_error:
+                rollback_errors.append(f"{path}: {rollback_error}")
+        if rollback_errors:
+            raise MediaError(
+                f"Edit publication failed: {error}\nRollback also failed:\n  - "
+                + "\n  - ".join(rollback_errors)
+            ) from error
+        if isinstance(error, MediaError):
+            raise
+        if not isinstance(error, Exception):
+            raise
+        raise MediaError(f"Edit publication failed: {error}") from error
+    else:
+        for _, backup in backups:
+            try:
+                backup.unlink(missing_ok=True)
+            except OSError as error:
+                print(f"Warning: could not remove edit backup {backup}: {error}", file=sys.stderr)
+    finally:
+        for item in prepared:
+            item.temporary.unlink(missing_ok=True)
+
+
+def edit_file(path_value: str | Path, overrides: Overrides) -> None:
+    prepared = prepare_edit(path_value, overrides)
+    publish_edits((prepared,))
+    print(f"Updated: {prepared.path}")
+
+
+def edit_directory(directory_value: str | Path, overrides: Overrides) -> None:
+    directory = Path(directory_value).expanduser().resolve()
+    if not directory.is_dir():
+        raise MediaError(f"Directory not found: {directory}")
+    validate_overrides(overrides)
+    if not overrides.requested:
+        raise MediaError("Directory editing requires at least one metadata change.")
+    files = sorted(
+        path for path in directory.iterdir()
+        if not path.is_symlink()
+        and path.is_file()
+        and path.suffix.lower() in MEDIA_EXTENSIONS
+    )
+    if not files:
+        raise MediaError(f"No supported media files found in: {directory}")
+    print(f"Updating {len(files)} media file(s) in: {directory}")
+    prepared: list[PreparedEdit] = []
+    try:
+        for path in files:
+            prepared.append(prepare_edit(path, overrides))
+        publish_edits(prepared)
+    finally:
+        for item in prepared:
+            item.temporary.unlink(missing_ok=True)
+    for item in prepared:
+        print(f"Updated: {item.path}")
+
+
+def inspect_file(path_value: str | Path, *, show_all: bool, validate: bool) -> None:
+    path = require_file(path_value)
+    kind, data = media_kind(path), probe(path)
+    print(f"File: {path}\nType: {kind}\nSize: {path.stat().st_size} bytes")
+    if path.suffix.lower() in VIDEO_EXTENSIONS:
+        layout = mp4_layout(path)
+        status = "not applicable (fragmented)" if layout.fragmented else "yes" if layout.faststart else "no"
+        print("Boxes: " + " -> ".join(box.kind for box in layout.top_level))
+        print(f"Fragmented: {'yes' if layout.fragmented else 'no'}")
+        print(f"Faststart: {status}")
+        print(f"Xiaomi/Android atoms: {'yes' if detects_xiaomi(path, layout) else 'no'}")
+    format_data = data.get("format", {})
+    if format_data.get("duration") is not None:
+        print(f"Duration: {format_data['duration']} s")
+    if format_data.get("bit_rate") is not None:
+        print(f"Bitrate: {format_data['bit_rate']} bit/s")
+    for stream in data.get("streams", []):
+        details = [f"stream {stream.get('index', '?')}", stream.get("codec_type", "unknown"), stream.get("codec_name", "unknown")]
+        if stream.get("codec_type") == "video":
+            width, height = effective_dimensions(stream)
+            details.extend([
+                f"stored={stream.get('width')}x{stream.get('height')}", f"display={width}x{height}",
+                f"rotation={stream_rotation(stream):g}", f"pix_fmt={stream.get('pix_fmt', 'unknown')}",
+                f"fps={stream.get('avg_frame_rate', 'unknown')}",
+                "color=" + "/".join(str(stream.get(field, "unknown")) for field in COLOR_FIELDS),
+            ])
+        elif stream.get("codec_type") == "audio":
+            details.extend([f"rate={stream.get('sample_rate', 'unknown')}", f"channels={stream.get('channels', 'unknown')}"])
+        if stream.get("bit_rate") is not None:
+            details.append(f"bitrate={stream['bit_rate']}")
+        print("Stream: " + ", ".join(details))
+    exiftool = require_tool("exiftool")
+    print("\nMetadata:", flush=True)
+    command = [exiftool, "-a", "-G1", "-s", "-api", "QuickTimeUTC=1", "-api", "LargeFileSupport=1"]
+    if not show_all:
+        command.extend(["-n", *IMPORTANT_TAGS])
+    run([*command, str(path)], capture=False)
+    if validate:
+        print("\nValidation:", flush=True)
+        run([exiftool, "-validate", "-warning", "-error", "-a", "-G1", "-s", "-api", "LargeFileSupport=1", str(path)], capture=False)
+
+
+def show_gps(path_value: str | Path) -> None:
+    path = require_file(path_value)
+    run([require_tool("exiftool"), "-a", "-G1", "-s", "-n", "-GPS*", "-LocationInformation", str(path)], capture=False)
+
+
+def has_filename_timestamp(path: Path) -> bool:
+    for date_value, time_value in FILENAME_TIMESTAMP.findall(path.stem):
+        try:
+            dt.datetime.strptime(date_value + time_value, "%Y%m%d%H%M%S")
+        except ValueError:
+            continue
+        return True
+    return False
+
+
+def validation_files(path_value: str | Path) -> list[Path]:
+    path = Path(path_value).expanduser().resolve()
+    if path.is_file():
+        media_kind(path)
+        return [path]
+    if not path.is_dir():
+        raise MediaError(f"File or directory not found: {path}")
+    return sorted(
+        candidate
+        for candidate in path.iterdir()
+        if not candidate.is_symlink()
+        and candidate.is_file()
+        and candidate.suffix.lower() in MEDIA_EXTENSIONS
+    )
+
+
+def validate_archive(path_value: str | Path = ".") -> int:
+    files = validation_files(path_value)
+    if not files:
+        print("No supported media files found.")
+        print("\nScanned: 0 file(s)")
+        print("Failed: 0 file(s)")
+        return 1
+    require_tool("exiftool")
+    failed: list[Path] = []
+    for path in files:
+        errors: list[str] = []
+        try:
+            if not has_valid_gps(exif_json(path)):
+                errors.append("missing or invalid GPS coordinates")
+        except MediaError as error:
+            errors.append(str(error))
+        if not has_filename_timestamp(path):
+            errors.append("name has no valid YYYYMMDD_HHMMSS timestamp")
+        if path.suffix.lower() in VIDEO_EXTENSIONS:
+            try:
+                faststart = mp4_layout(path).faststart
+            except MediaError as error:
+                errors.append(str(error))
+            else:
+                if faststart is not True:
+                    errors.append("video is not faststart")
+        if errors:
+            failed.append(path)
+            print(f"FAILED: {path}")
+            for error in errors:
+                print(f"  - {error}")
+        else:
+            print(f"OK: {path}")
+
+    print(f"\nScanned: {len(files)} file(s)")
+    print(f"Failed: {len(failed)} file(s)")
+    if failed:
+        print("Failed files:")
+        for path in failed:
+            print(f"  {path}")
+    return 1 if failed else 0
