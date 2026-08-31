@@ -300,6 +300,13 @@ class ValidationTests(unittest.TestCase):
         replacement = METADATA.Overrides(tagsreplace=["x/y", "x/y", "z"])
         self.assertEqual(METADATA.apply_tag_changes(["old"], replacement), ["x/y", "z"])
 
+    def test_tag_replacement_arguments_use_list_assignment(self) -> None:
+        overrides = METADATA.Overrides(tagsreplace=[" events/wedding ", "events/wedding", "x/y"])
+        self.assertEqual(
+            METADATA.tag_override_arguments(overrides),
+            ["-XMP-digiKam:TagsList=events/wedding", "-XMP-digiKam:TagsList=x/y"],
+        )
+
     def test_location_update_preserves_non_coordinate_fields(self) -> None:
         original = "(none) Role=shooting Lat=1.0 Lon=2.0 Alt=3.00 Body=earth Notes=keep"
         updated = METADATA.replace_location_coordinates(original, "51.5", "12.25")
@@ -2650,7 +2657,9 @@ class IntegrationTests(unittest.TestCase):
                 with self.subTest(field_order=field_order):
                     output = Path(temporary) / f"output-{field_order}.mp4"
 
-                    def field_order_probe(path: Path) -> dict:
+                    def field_order_probe(
+                        path: Path, field_order: str | None = field_order
+                    ) -> dict:
                         data = original_probe(path)
                         if path == source:
                             stream = VIDEO.video_streams(data)[0]
@@ -2799,6 +2808,64 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(
                 METADATA.camera_values(metadata), METADATA.camera_values(METADATA.exif_json(source))
             )
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_directory_tag_replacement_removes_old_tags_and_is_repeatable(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            files = [directory / name for name in ("first.jpg", "second.png", "third.mp4")]
+            for path in files:
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-nostdin",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=red:size=32x24",
+                        "-frames:v",
+                        "1",
+                        str(path),
+                    ],
+                    check=True,
+                )
+                subprocess.run(
+                    [
+                        "exiftool",
+                        "-overwrite_original",
+                        "-XMP-digiKam:TagsList=events/wedding",
+                        "-XMP-digiKam:TagsList=motifs/portrait",
+                        str(path),
+                    ],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+            for tags, expected in (
+                (["events/wedding"], ["events/wedding"]),
+                (
+                    [" events/reception ", "context/friends", "events/reception"],
+                    ["events/reception", "context/friends"],
+                ),
+            ):
+                for attempt in range(2):
+                    with self.subTest(tags=tags, attempt=attempt):
+                        arguments = ["-m", "replace"]
+                        for tag in tags:
+                            arguments.extend(["-t", tag])
+                        with (
+                            mock.patch.object(SHORT.Path, "cwd", return_value=directory),
+                            contextlib.redirect_stdout(io.StringIO()),
+                            contextlib.redirect_stderr(io.StringIO()),
+                        ):
+                            SHORT.main(arguments)
+                        for path in files:
+                            self.assertEqual(
+                                METADATA.current_tags(METADATA.exif_json(path)), expected
+                            )
+                        self.assertEqual(set(directory.iterdir()), set(files))
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_video_edit_accepts_an_explicit_capture_time(self) -> None:

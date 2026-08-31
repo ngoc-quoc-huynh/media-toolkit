@@ -411,10 +411,7 @@ def date_override_arguments(kind: str, metadata: dict[str, Any], value: str) -> 
 
 def tag_override_arguments(overrides: Overrides) -> list[str]:
     if overrides.tagsreplace:
-        return [
-            "-XMP-digiKam:TagsList=",
-            *(f"-XMP-digiKam:TagsList+={tag}" for tag in validate_tags(overrides.tagsreplace)),
-        ]
+        return [f"-XMP-digiKam:TagsList={tag}" for tag in validate_tags(overrides.tagsreplace)]
     arguments = [f"-XMP-digiKam:TagsList-={tag}" for tag in validate_tags(overrides.tagremove)]
     for tag in validate_tags(overrides.tagadd):
         arguments.extend(
