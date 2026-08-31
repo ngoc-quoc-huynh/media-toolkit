@@ -76,6 +76,7 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
 ## Safety and preservation
 
 - Images preserve EXIF, XMP, IPTC, ICC, GPS, dates, camera data, and archive tags.
+- Metadata copy keeps the target image's display orientation and dimensions.
 - Image `--rotate` edits one file atomically without re-encoding: `-90` is clockwise, `90` counter-clockwise,
   `180` upside down, and `0` clears rotation. These are absolute angles, not added turns. JPEG, PNG, WebP, and HEIC
   use orientation metadata; viewers must honor it. Verification checks encoded image data, stored dimensions,
@@ -97,7 +98,8 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
 - HEVC publishes only a verified output that is smaller than the source. CRF does not guarantee a reduction, so an
   equal-size or larger temporary output is deleted and reported as a failure.
 - Edits use verified temporary files and atomic replacement. Existing outputs require `--force`; symbolic-link targets
-  and source/output aliases are rejected.
+  and source/output aliases are rejected. Publishing a new output requires hard-link support to prevent overwriting
+  a file created by another process.
 
 ## Development
 
@@ -105,5 +107,8 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
 make style
 make check
 ```
+
+Tests are grouped by responsibility; run one file with
+`PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_video_probe.py'`.
 
 Set `MEDIA_XIAOMI_FIXTURE` to a Xiaomi MP4 to include the opt-in preservation integration test.

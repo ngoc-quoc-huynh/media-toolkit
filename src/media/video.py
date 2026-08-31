@@ -9,6 +9,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -154,9 +155,11 @@ HEVC_SOURCE_PIXEL_FORMATS = frozenset(
 )
 TIMING_ROUNDING_TOLERANCE = 0.002
 MAX_HEVC_REORDERED_FRAMES = 16
+FFPROBE_COMPACT_FORMAT = "compact=p=0:nk=0"
+type ProbePair = tuple[dict[str, Any], dict[str, Any]]
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FrameTiming:
     timestamp: float
     duration: float
@@ -355,12 +358,22 @@ def _parse_video_frame_timing(frame: Any, position: int, path: Path) -> FrameTim
     return FrameTiming(
         timestamp,
         duration,
-        bool(interlaced) if type(interlaced) is int and interlaced in (0, 1) else None,
+        interlaced == "1" if interlaced in ("0", "1") else None,
     )
 
 
 def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
-    result = run(
+    timings: list[FrameTiming] = []
+
+    def consume(line: str) -> None:
+        # Empty, deliberately excluded side-data sections leave trailing separators.
+        fields = _compact_fields(line.rstrip("\r\n").rstrip("|"))
+        timing = _parse_video_frame_timing(fields, len(timings), path)
+        if timings and timing.timestamp <= timings[-1].timestamp:
+            raise MediaError(f"Non-increasing video timestamp at frame {len(timings)}: {path}")
+        timings.append(timing)
+
+    _read_probe_lines(
         [
             require_tool("ffprobe"),
             "-v",
@@ -371,31 +384,14 @@ def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
             "-show_entries",
             "frame=best_effort_timestamp_time,duration_time,interlaced_frame:frame_side_data=",
             "-of",
-            "json",
+            FFPROBE_COMPACT_FORMAT,
             str(path),
-        ]
+        ],
+        consume,
+        reject_diagnostics=True,
     )
-    if result.stderr.strip():
-        raise MediaError(
-            f"Could not reliably decode video frames for {path}: {result.stderr.strip()}"
-        )
-    try:
-        data = json.loads(result.stdout)
-    except json.JSONDecodeError as error:
-        raise MediaError(
-            f"ffprobe returned invalid frame timing JSON for {path}: {error}"
-        ) from error
-    if not isinstance(data, dict):
-        raise MediaError(f"ffprobe returned malformed frame timing data for {path}")
-    frames = data.get("frames")
-    if not isinstance(frames, list) or not frames:
+    if not timings:
         raise MediaError(f"Could not verify video frame timing: {path}")
-    timings: list[FrameTiming] = []
-    for position, frame in enumerate(frames):
-        timing = _parse_video_frame_timing(frame, position, path)
-        if timings and timing.timestamp <= timings[-1].timestamp:
-            raise MediaError(f"Non-increasing video timestamp at frame {position}: {path}")
-        timings.append(timing)
     return tuple(timings)
 
 
@@ -440,20 +436,9 @@ def hevc_frame_probe(
     }, frames
 
 
-def video_packet_timing(path: Path) -> VideoPacketTiming:
-    command = [
-        require_tool("ffprobe"),
-        "-v",
-        "error",
-        "-select_streams",
-        "v:0",
-        "-show_packets",
-        "-show_entries",
-        "packet=pts_time,dts_time,duration_time",
-        "-of",
-        "compact=p=0:nk=0",
-        str(path),
-    ]
+def _read_probe_lines(
+    command: Sequence[str], consume: Callable[[str], None], *, reject_diagnostics: bool = False
+) -> None:
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as diagnostics:
         try:
             process = subprocess.Popen(
@@ -468,10 +453,10 @@ def video_packet_timing(path: Path) -> VideoPacketTiming:
             raise MediaError(f"Could not run {command[0]}: {error}") from error
 
         assert process.stdout is not None
-        state = _PacketTimingState()
         try:
             for raw_line in process.stdout:
-                state.consume(raw_line)
+                consume(raw_line)
+            returncode = process.wait()
         except BaseException:
             process.stdout.close()
             if process.poll() is None:
@@ -479,7 +464,6 @@ def video_packet_timing(path: Path) -> VideoPacketTiming:
             process.wait()
             raise
         process.stdout.close()
-        returncode = process.wait()
         diagnostics.seek(0)
         detail = diagnostics.read().strip()
     if returncode:
@@ -487,6 +471,28 @@ def video_packet_timing(path: Path) -> VideoPacketTiming:
             f"Command failed ({returncode}): {shlex.join(command)}"
             + (f"\n{detail}" if detail else "")
         )
+    if reject_diagnostics and detail:
+        raise MediaError(f"Could not reliably decode video frames for {command[-1]}: {detail}")
+
+
+def video_packet_timing(path: Path) -> VideoPacketTiming:
+    state = _PacketTimingState()
+    _read_probe_lines(
+        [
+            require_tool("ffprobe"),
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_packets",
+            "-show_entries",
+            "packet=pts_time,dts_time,duration_time",
+            "-of",
+            FFPROBE_COMPACT_FORMAT,
+            str(path),
+        ],
+        state.consume,
+    )
     return state.result(path)
 
 
@@ -530,7 +536,11 @@ def copied_stream_packet_spec(
     )
 
 
-def remux_packet_digests(path: Path, indexes: Sequence[int]) -> tuple[PacketDigest, ...]:
+def remux_packet_digests(
+    path: Path, indexes: Sequence[int], *, stream_specifier: str | None = None
+) -> tuple[PacketDigest, ...]:
+    if stream_specifier is None and len(indexes) == 1:
+        stream_specifier = str(indexes[0])
     command = [
         require_tool("ffprobe"),
         "-v",
@@ -541,42 +551,12 @@ def remux_packet_digests(path: Path, indexes: Sequence[int]) -> tuple[PacketDige
         "-show_data_hash",
         "sha256",
         "-of",
-        "compact=p=0:nk=0",
+        FFPROBE_COMPACT_FORMAT,
+        *(["-select_streams", stream_specifier] if stream_specifier is not None else []),
         str(path),
     ]
-    with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as diagnostics:
-        try:
-            process = subprocess.Popen(
-                command,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                stdout=subprocess.PIPE,
-                stderr=diagnostics,
-            )
-        except OSError as error:
-            raise MediaError(f"Could not run {command[0]}: {error}") from error
-
-        assert process.stdout is not None
-        state = _RemuxPacketState.create(indexes)
-        try:
-            for raw_line in process.stdout:
-                state.consume(raw_line)
-        except BaseException:
-            process.stdout.close()
-            if process.poll() is None:
-                process.kill()
-            process.wait()
-            raise
-        process.stdout.close()
-        returncode = process.wait()
-        diagnostics.seek(0)
-        detail = diagnostics.read().strip()
-    if returncode:
-        raise MediaError(
-            f"Command failed ({returncode}): {shlex.join(command)}"
-            + (f"\n{detail}" if detail else "")
-        )
+    state = _RemuxPacketState.create(indexes)
+    _read_probe_lines(command, state.consume)
     return state.result(path)
 
 
@@ -1708,8 +1688,20 @@ def _compare_copied_stream_packet_metadata(
     copied_positions, source_indexes, target_indexes = packet_spec
     if not copied_positions:
         return [], None
-    source_packet_digests = remux_packet_digests(source, source_indexes)
-    target_packet_digests = remux_packet_digests(target, target_indexes)
+    copied_types = {
+        source_probe["streams"][position]["codec_type"] for position in copied_positions
+    }
+    # A single index is selected directly; one shared type can select multiple
+    # copied streams without hashing video. Mixed layouts retain the full scan.
+    specifier = (
+        {"audio": "a", "subtitle": "s", "data": "d", "attachment": "t"}.get(
+            next(iter(copied_types))
+        )
+        if len(copied_types) == 1 and len(copied_positions) > 1
+        else None
+    )
+    source_packet_digests = remux_packet_digests(source, source_indexes, stream_specifier=specifier)
+    target_packet_digests = remux_packet_digests(target, target_indexes, stream_specifier=specifier)
     errors = compare_remux_packet_digests(
         source_packet_digests,
         target_packet_digests,
@@ -1779,8 +1771,9 @@ def _compare_video_file_metadata(
     expected_dimensions: tuple[int, int] | None,
     require_square_pixels: bool,
     expected_rotation: int | None,
+    probes: ProbePair | None = None,
 ) -> list[str]:
-    source_probe, target_probe = probe(source), probe(target)
+    source_probe, target_probe = (probe(source), probe(target)) if probes is None else probes
     if mode not in {"hevc", "remux", "verify"}:
         return []
     errors = _compare_video_probe_metadata(
@@ -1806,6 +1799,7 @@ def compare_metadata(
     expected_dimensions: tuple[int, int] | None = None,
     require_square_pixels: bool = False,
     expected_rotation: int | None = None,
+    probes: ProbePair | None = None,
 ) -> list[str]:
     kind = media_kind(source)
     source_meta, target_meta = exif_json(source), exif_json(target)
@@ -1828,15 +1822,17 @@ def compare_metadata(
                 expected_dimensions,
                 require_square_pixels,
                 expected_rotation,
+                probes,
             )
         )
     return errors
 
 
-def infer_verify_mode(source: Path, target: Path) -> str:
+def infer_verify_mode(source: Path, target: Path, probes: ProbePair | None = None) -> str:
     if media_kind(source) != "video":
         return "copy"
-    source_video, target_video = video_stream(probe(source)), video_stream(probe(target))
+    source_probe, target_probe = (probe(source), probe(target)) if probes is None else probes
+    source_video, target_video = video_stream(source_probe), video_stream(target_probe)
     if source_video is None or target_video is None:
         raise MediaError("Could not infer verification mode without video streams.")
     source_codec = source_video.get("codec_name")
@@ -1854,12 +1850,13 @@ def _resolve_verify_mode(
     mode: str,
     expected_dimensions: tuple[int, int] | None,
     max_long_edge: int | None,
+    probes: ProbePair | None = None,
 ) -> str:
     if mode != "auto":
         return "copy" if mode == "metadata" else mode
     if max_long_edge is not None or expected_dimensions is not None:
         return "hevc"
-    return infer_verify_mode(source, target)
+    return infer_verify_mode(source, target, probes)
 
 
 def _validate_verify_options(
@@ -1882,10 +1879,11 @@ def _resolve_expected_dimensions(
     mode: str,
     expected_dimensions: tuple[int, int] | None,
     max_long_edge: int | None,
+    probes: ProbePair | None = None,
 ) -> tuple[int, int] | None:
     if mode != "hevc" or expected_dimensions is not None:
         return expected_dimensions
-    source_video = video_stream(probe(source))
+    source_video = video_stream(probe(source) if probes is None else probes[0])
     if source_video is None:
         raise MediaError("HEVC verification requires a source video stream.")
     return expected_hevc_dimensions(source_video, max_long_edge)
@@ -1905,8 +1903,12 @@ def verify_files(
     source_path, target_path = require_file(source, "Source"), require_file(target, "Output")
     if media_kind(source_path) != media_kind(target_path):
         raise MediaError("Source and output must both be images or both be videos.")
+    # Fresh for each verification operation, after all output writes are complete.
+    probes = (
+        (probe(source_path), probe(target_path)) if media_kind(source_path) == "video" else None
+    )
     resolved_mode = _resolve_verify_mode(
-        source_path, target_path, mode, expected_dimensions, max_long_edge
+        source_path, target_path, mode, expected_dimensions, max_long_edge, probes
     )
     _validate_verify_options(
         resolved_mode,
@@ -1915,7 +1917,7 @@ def verify_files(
         image=media_kind(source_path) == "image",
     )
     expected_dimensions = _resolve_expected_dimensions(
-        source_path, resolved_mode, expected_dimensions, max_long_edge
+        source_path, resolved_mode, expected_dimensions, max_long_edge, probes
     )
     stage("Verifying metadata and media preservation...")
     errors = compare_metadata(
@@ -1926,6 +1928,7 @@ def verify_files(
         expected_dimensions=expected_dimensions,
         require_square_pixels=resolved_mode == "hevc" and max_long_edge is not None,
         expected_rotation=expected_rotation,
+        probes=probes,
     )
     if errors:
         raise MediaError("Verification failed:\n  - " + "\n  - ".join(errors))

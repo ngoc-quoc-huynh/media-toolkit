@@ -1,0 +1,555 @@
+from __future__ import annotations
+
+import json
+import shutil
+import struct
+import subprocess
+import tempfile
+import unittest
+from fractions import Fraction
+from pathlib import Path
+from unittest import mock
+
+from helpers import box, pad_mp4
+
+import media.metadata as METADATA
+import media.mp4 as MP4
+import media.operations as OPERATIONS
+import media.video as VIDEO
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is unavailable")
+class VideoIntegrationTests(unittest.TestCase):
+    def test_streamed_frame_and_selected_packet_proofs_match_full_probe(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=64x48:r=10:d=1",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=1000:duration=1",
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-map",
+                    "1:a",
+                    "-c:v",
+                    "libx264",
+                    "-c:a",
+                    "aac",
+                    str(path),
+                ],
+                check=True,
+            )
+            result = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "v:0",
+                    "-show_frames",
+                    "-show_entries",
+                    "frame=best_effort_timestamp_time,duration_time,interlaced_frame:frame_side_data=",
+                    "-of",
+                    "json",
+                    str(path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            expected = tuple(
+                VIDEO.FrameTiming(
+                    float(frame["best_effort_timestamp_time"]),
+                    float(frame["duration_time"]),
+                    bool(frame["interlaced_frame"]),
+                )
+                for frame in json.loads(result.stdout)["frames"]
+            )
+            self.assertEqual(VIDEO.video_frame_timings(path), expected)
+            full = VIDEO.remux_packet_digests(path, (1, 2))
+            self.assertTrue(all(item.count > 0 for item in full))
+            self.assertEqual(VIDEO.remux_packet_digests(path, (1, 2), stream_specifier="a"), full)
+            self.assertEqual(VIDEO.remux_packet_digests(path, (1,)), full[:1])
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_remux_sets_rotation_without_reencoding(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=1",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-movflags",
+                    "+faststart",
+                    str(source),
+                ],
+                check=True,
+            )
+            tkhd = MP4.video_track_tkhd(source)
+            with source.open("r+b") as stream:
+                stream.seek(MP4.tkhd_matrix_offset(source, tkhd))
+                stream.write(struct.pack(">9i", 0, 65536, 0, -65536, 0, 0, 48 * 65536, 0, 1 << 30))
+            OPERATIONS.transform(
+                source,
+                output,
+                mode="remux",
+                overrides=METADATA.Overrides(),
+                force=False,
+                rotation=-90,
+            )
+            source_probe = VIDEO.probe(source)
+            output_probe = VIDEO.probe(output)
+            self.assertTrue(
+                MP4.rotation_matches(
+                    MP4.validated_stream_rotation(VIDEO.video_streams(output_probe)[0]),
+                    -90,
+                )
+            )
+            VIDEO.verify_files(source, output, mode="remux", expected_rotation=-90)
+            self.assertEqual(
+                VIDEO.remux_packet_digests(source, VIDEO.stream_indexes(source_probe)),
+                VIDEO.remux_packet_digests(output, VIDEO.stream_indexes(output_probe)),
+            )
+
+    def test_already_faststart_remux_is_byte_identical(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=1",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-movflags",
+                    "+faststart",
+                    str(source),
+                ],
+                check=True,
+            )
+            OPERATIONS.transform(
+                source, output, mode="remux", overrides=METADATA.Overrides(), force=False
+            )
+            self.assertEqual(source.read_bytes(), output.read_bytes())
+
+    @unittest.skipUnless(
+        shutil.which("qt-faststart") and shutil.which("exiftool"),
+        "qt-faststart or ExifTool is unavailable",
+    )
+    def test_non_faststart_mp4_remux_relocates_container_without_packet_rewrite(
+        self,
+    ) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=5",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(source),
+                ],
+                check=True,
+            )
+            self.assertFalse(MP4.mp4_layout(source).faststart)
+
+            with mock.patch.object(
+                OPERATIONS, "ffmpeg_run", side_effect=AssertionError("unexpected remux")
+            ):
+                OPERATIONS.transform(
+                    source,
+                    output,
+                    mode="remux",
+                    overrides=METADATA.Overrides(),
+                    force=False,
+                )
+
+            self.assertTrue(MP4.mp4_layout(output).faststart)
+            source_probe = VIDEO.probe(source)
+            output_probe = VIDEO.probe(output)
+            self.assertEqual(
+                VIDEO.remux_packet_digests(source, VIDEO.stream_indexes(source_probe)),
+                VIDEO.remux_packet_digests(output, VIDEO.stream_indexes(output_probe)),
+            )
+
+    @unittest.skipUnless(
+        shutil.which("exiftool") and shutil.which("mp4extract") and shutil.which("mp4edit"),
+        "ExifTool or Bento4 is unavailable",
+    )
+    def test_udta_only_xiaomi_atom_survives_remux(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            base = directory / "base.mp4"
+            source = directory / "source.mp4"
+            atom = directory / "xiaomi.udta"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=1",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(base),
+                ],
+                check=True,
+            )
+            atom.write_bytes(box(b"udta", box(b"XMiA", b"com.android.synthetic")))
+            edit_arguments = ["mp4edit"]
+            if MP4.direct_boxes(MP4.mp4_layout(base), "udta"):
+                edit_arguments.extend(["--remove", "moov/udta"])
+            edit_arguments.extend(["--insert", f"moov:{atom}", str(base), str(source)])
+            subprocess.run(edit_arguments, check=True)
+            self.assertTrue(MP4.detects_xiaomi(source))
+            source_udta = MP4.direct_boxes(MP4.mp4_layout(source), "udta")[0]
+            source_bytes = source.read_bytes()
+            for name in ("archive", "archive:2026"):
+                with self.subTest(directory=name):
+                    destination = directory / name
+                    destination.mkdir()
+                    output = destination / "output.mov"
+                    OPERATIONS.transform(
+                        source, output, mode="remux", overrides=METADATA.Overrides(), force=False
+                    )
+                    output_udta = MP4.direct_boxes(MP4.mp4_layout(output), "udta")[0]
+                    self.assertEqual(
+                        MP4.box_hash(output, output_udta), MP4.box_hash(source, source_udta)
+                    )
+                    self.assertEqual(source.read_bytes(), source_bytes)
+                    self.assertEqual(list(destination.iterdir()), [output])
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_hevc_conversion_preserves_audio_and_timing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=5",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=48000",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-filter:v",
+                    "setparams=range=tv:colorspace=bt709:color_trc=bt709:color_primaries=bt709",
+                    "-c:a",
+                    "aac",
+                    "-shortest",
+                    str(source),
+                ],
+                check=True,
+            )
+            pad_mp4(source)
+            OPERATIONS.transform(
+                source,
+                output,
+                mode="hevc",
+                overrides=METADATA.Overrides(),
+                force=False,
+                max_long_edge=32,
+            )
+            streams = VIDEO.probe(output)["streams"]
+            self.assertEqual([stream["codec_type"] for stream in streams], ["video", "audio"])
+            self.assertEqual(streams[0]["codec_name"], "hevc")
+            self.assertEqual(VIDEO.effective_dimensions(streams[0]), (32, 24))
+            self.assertEqual(
+                [streams[0].get(field) for field in VIDEO.COLOR_FIELDS],
+                ["tv", "bt709", "bt709", "bt709", "left"],
+            )
+            self.assertEqual(streams[1]["codec_name"], "aac")
+            VIDEO.verify_files(source, output, max_long_edge=32)
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_hevc_conversion_preserves_variable_frame_timing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=30",
+                    "-frames:v",
+                    "6",
+                    "-vf",
+                    "setpts=N/(30*TB)+if(gte(N\\,3)\\,0.05/TB\\,0),"
+                    "setparams=range=tv:colorspace=bt709:color_trc=bt709:"
+                    "color_primaries=bt709",
+                    "-fps_mode",
+                    "vfr",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-color_range",
+                    "tv",
+                    "-colorspace",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                    str(source),
+                ],
+                check=True,
+            )
+            pad_mp4(source)
+            OPERATIONS.transform(
+                source, output, mode="hevc", overrides=METADATA.Overrides(), force=False
+            )
+            source_frames = VIDEO.video_frame_timings(source)
+            output_frames = VIDEO.video_frame_timings(output)
+            self.assertEqual(
+                [frame.timestamp for frame in output_frames],
+                [frame.timestamp for frame in source_frames],
+            )
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_hevc_downscale_allows_hevc_source(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=5",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "libx265",
+                    "-preset",
+                    "fast",
+                    "-crf",
+                    "18",
+                    "-pix_fmt",
+                    "yuv420p10le",
+                    "-tag:v",
+                    "hvc1",
+                    str(source),
+                ],
+                check=True,
+            )
+            pad_mp4(source)
+            original_probe = VIDEO.probe
+            source_bytes = source.read_bytes()
+            for field_order in ("progressive", None, "unknown"):
+                with self.subTest(field_order=field_order):
+                    output = Path(temporary) / f"output-{field_order}.mp4"
+
+                    def field_order_probe(
+                        path: Path, field_order: str | None = field_order
+                    ) -> dict:
+                        data = original_probe(path)
+                        if path == source:
+                            stream = VIDEO.video_streams(data)[0]
+                            if field_order is None:
+                                stream.pop("field_order", None)
+                            else:
+                                stream["field_order"] = field_order
+                        return data
+
+                    with (
+                        mock.patch.object(VIDEO, "probe", side_effect=field_order_probe),
+                        mock.patch.object(OPERATIONS, "probe", side_effect=field_order_probe),
+                    ):
+                        OPERATIONS.transform(
+                            source,
+                            output,
+                            mode="hevc",
+                            overrides=METADATA.Overrides(),
+                            force=False,
+                            max_long_edge=32,
+                        )
+                        VIDEO.verify_files(source, output, max_long_edge=32)
+                    output_stream = VIDEO.video_streams(original_probe(output))[0]
+                    self.assertEqual(output_stream["codec_name"], "hevc")
+                    self.assertEqual(VIDEO.effective_dimensions(output_stream), (32, 24))
+                    self.assertEqual(source.read_bytes(), source_bytes)
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_scaled_hevc_normalizes_anamorphic_video(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=96x64:rate=5",
+                    "-t",
+                    "1",
+                    "-vf",
+                    "setsar=2/1,setparams=range=tv:colorspace=bt709:"
+                    "color_trc=bt709:color_primaries=bt709",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-color_range",
+                    "tv",
+                    "-colorspace",
+                    "bt709",
+                    "-color_trc",
+                    "bt709",
+                    "-color_primaries",
+                    "bt709",
+                    str(source),
+                ],
+                check=True,
+            )
+            pad_mp4(source)
+            OPERATIONS.transform(
+                source,
+                output,
+                mode="hevc",
+                overrides=METADATA.Overrides(),
+                force=False,
+                max_long_edge=96,
+            )
+            source_stream = VIDEO.video_stream(VIDEO.probe(source))
+            output_stream = VIDEO.video_stream(VIDEO.probe(output))
+            self.assertIsNotNone(source_stream)
+            self.assertIsNotNone(output_stream)
+            assert source_stream is not None and output_stream is not None
+            self.assertEqual(VIDEO.sample_aspect_ratio(source_stream), Fraction(2))
+            self.assertEqual(VIDEO.effective_dimensions(output_stream), (96, 32))
+            self.assertEqual(VIDEO.sample_aspect_ratio(output_stream), Fraction(1))
+            VIDEO.verify_files(source, output, max_long_edge=96)
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_video_remux_preserves_one_gps_representation(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=1",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(source),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "exiftool",
+                    "-overwrite_original",
+                    "-UserData:GPSCoordinates=51.036703, 12.109936",
+                    str(source),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            OPERATIONS.transform(
+                source,
+                output,
+                mode="remux",
+                overrides=METADATA.Overrides(),
+                force=False,
+            )
+            source_metadata = METADATA.exif_json(source)
+            output_metadata = METADATA.exif_json(output)
+            self.assertEqual(
+                METADATA.gps_groups(output_metadata), METADATA.gps_groups(source_metadata)
+            )
