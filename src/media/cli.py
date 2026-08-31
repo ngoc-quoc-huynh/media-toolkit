@@ -9,7 +9,7 @@ from typing import Sequence
 
 from .console import OUTPUT_HELP, status
 from .core import MediaError
-from .metadata import Overrides
+from .metadata import IMAGE_ROTATIONS, Overrides
 from .mp4 import REMUX_ROTATIONS
 from .operations import (
     edit_file,
@@ -47,6 +47,7 @@ def overrides_from_args(args: argparse.Namespace) -> Overrides:
         tagadd=list(getattr(args, "tagadd", [])),
         tagremove=list(getattr(args, "tagremove", [])),
         tagsreplace=list(getattr(args, "tagsreplace", [])),
+        rotation=getattr(args, "image_rotation", None),
     )
 
 
@@ -91,6 +92,15 @@ def build_parser() -> argparse.ArgumentParser:
     item = commands.add_parser("edit")
     item.add_argument("file")
     add_override_arguments(item)
+    item.add_argument(
+        "-r",
+        "--rotate",
+        dest="image_rotation",
+        type=int,
+        choices=IMAGE_ROTATIONS,
+        metavar="DEGREES",
+        help="set absolute image display rotation without re-encoding (positive is counter-clockwise)",
+    )
     item = commands.add_parser("gpsset")
     item.add_argument("file")
     item.add_argument("coordinates")
@@ -145,7 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         choices=REMUX_ROTATIONS,
         metavar="DEGREES",
-        help="expected remux display rotation",
+        help="expected image or remux display rotation",
     )
     verify_size = item.add_mutually_exclusive_group()
     verify_size.add_argument(

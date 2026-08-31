@@ -26,10 +26,11 @@ pipx install . --force
 | Validate archive files    | `media validate [FILE_OR_DIRECTORY]`                                   |
 | Fix image extensions      | `media fix [FILE_OR_DIRECTORY] [--dry-run]`                             |
 | Edit metadata             | `media [FILE] [-g LAT,LON] [-d DATE] [-t TAG]... [-m append\|replace]` |
+| Rotate an image           | `media IMAGE -r\|--rotate 0\|-90\|90\|180`                           |
 | Copy metadata             | `media -c SOURCE TARGET` or `media metadatacopy SOURCE TARGET`         |
 | Remux without re-encoding | `media remux INPUT OUTPUT [-r\|--rotate 0\|-90\|90\|180] [--force]`  |
 | Convert video to HEVC     | `media hevc INPUT OUTPUT [-r source\|1080p] [--force]`                 |
-| Verify an output          | `media verify SOURCE OUTPUT [--mode MODE] [--rotate -90\|90\|180]`     |
+| Verify an output          | `media verify SOURCE OUTPUT [--mode MODE] [--rotate 0\|-90\|90\|180]`  |
 
 Run `media --help` or `media COMMAND --help` for long-form editing commands and metadata options.
 
@@ -44,6 +45,8 @@ completion or failure. Failed FFmpeg runs include the command and the last 50 di
 media "VID 001.mp4"
 media IMG_001.jpg -g "51.036703,12.109936" -d 2026-08-19 -t activities/bouldering
 media IMG_002.jpg -d "2026-08-19 14:05"
+media IMG_002.jpg -r -90
+media edit IMG_002.jpg --rotate 0
 media -g "51.036703,12.109936" -t context/friends
 media -c source.mp4 target.mp4
 media validate
@@ -73,6 +76,12 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
 ## Safety and preservation
 
 - Images preserve EXIF, XMP, IPTC, ICC, GPS, dates, camera data, and archive tags.
+- Image `--rotate` edits one file atomically without re-encoding: `-90` is clockwise, `90` counter-clockwise,
+  `180` upside down, and `0` clears rotation. These are absolute angles, not added turns. JPEG, PNG, WebP, and HEIC
+  use orientation metadata; viewers must honor it. Verification checks encoded image data, stored dimensions,
+  color, and preserved metadata, including PNG rendering chunks. APNG rotation, mirrored/conflicting orientations,
+  and HEIC files without a single existing primary rotation tag are refused. Use
+  `media verify ORIGINAL IMAGE --rotate DEGREES` with a saved original to verify separately.
 - Videos preserve streams, chapters, timing, orientation, color signaling, capture metadata, and Xiaomi atoms.
 - Plain MP4-to-MP4 remuxes use FFmpeg's `qt-faststart` when available to relocate container metadata without rewriting
   packets.
