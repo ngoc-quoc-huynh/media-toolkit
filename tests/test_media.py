@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import json
 import os
 import shutil
 import struct
@@ -406,6 +407,129 @@ class ValidationTests(unittest.TestCase):
                 }
                 with self.assertRaisesRegex(CORE.MediaError, "field order"):
                     VIDEO.assert_hevc_supported({"streams": [stream]})
+
+    def test_hevc_unknown_field_order_requires_complete_progressive_frames(self) -> None:
+        for field_order in (None, "unknown"):
+            for codec in ("h264", "hevc"):
+                with self.subTest(field_order=field_order, codec=codec):
+                    stream = {
+                        "codec_type": "video",
+                        "codec_name": codec,
+                        "pix_fmt": "yuv420p",
+                        "width": 3840,
+                        "height": 2160,
+                        "nb_frames": "2",
+                    }
+                    if field_order is not None:
+                        stream["field_order"] = field_order
+                    frames = (VIDEO.FrameTiming(0, 1, False), VIDEO.FrameTiming(1, 1, False))
+                    with mock.patch.object(
+                        VIDEO, "video_frame_timings", return_value=frames
+                    ) as decode:
+                        VIDEO.assert_hevc_supported(
+                            {"streams": [stream]}, max_long_edge=1920, source=Path("source.mp4")
+                        )
+                    decode.assert_called_once_with(Path("source.mp4"))
+                    self.assertEqual(stream.get("field_order"), field_order)
+                    for invalid in (
+                        (),
+                        frames[:1],
+                        (*frames[:1], VIDEO.FrameTiming(1, 1, True)),
+                        (*frames[:1], VIDEO.FrameTiming(1, 1)),
+                    ):
+                        with self.subTest(frames=invalid):
+                            with mock.patch.object(
+                                VIDEO, "video_frame_timings", return_value=invalid
+                            ):
+                                with self.assertRaisesRegex(CORE.MediaError, "field order"):
+                                    VIDEO.assert_hevc_supported(
+                                        {"streams": [stream]},
+                                        max_long_edge=1920,
+                                        source=Path("source.mp4"),
+                                    )
+
+    def test_hevc_does_not_decode_known_field_order_or_ineligible_input(self) -> None:
+        stream = {
+            "codec_type": "video",
+            "codec_name": "h264",
+            "pix_fmt": "yuv420p",
+            "field_order": "progressive",
+        }
+        with mock.patch.object(VIDEO, "video_frame_timings") as decode:
+            VIDEO.assert_hevc_supported({"streams": [stream]}, source=Path("source.mp4"))
+            for field_order in ("tt", "bb", "tb", "bt", "invalid", ""):
+                with self.subTest(field_order=field_order):
+                    with self.assertRaisesRegex(CORE.MediaError, "field order"):
+                        VIDEO.assert_hevc_supported(
+                            {"streams": [{**stream, "field_order": field_order}]},
+                            source=Path("source.mp4"),
+                        )
+            with self.assertRaisesRegex(CORE.MediaError, "already uses HEVC"):
+                VIDEO.assert_hevc_supported(
+                    {"streams": [{**stream, "codec_name": "hevc", "field_order": "unknown"}]},
+                    source=Path("source.mp4"),
+                )
+        decode.assert_not_called()
+
+    def test_hevc_verification_resolves_field_order_without_mutating_probe(self) -> None:
+        stream = {
+            "index": 0,
+            "codec_type": "video",
+            "codec_name": "h264",
+            "width": 64,
+            "height": 48,
+            "nb_frames": "2",
+            "duration": "2",
+        }
+        frames = (VIDEO.FrameTiming(0, 1, False), VIDEO.FrameTiming(1, 1, False))
+        for source_order, target_order in (
+            (None, "progressive"),
+            ("unknown", "progressive"),
+            ("progressive", None),
+            ("unknown", "unknown"),
+        ):
+            with self.subTest(source_order=source_order, target_order=target_order):
+                source = {
+                    "streams": [{**stream, "field_order": source_order}],
+                    "format": {"duration": "2"},
+                }
+                target = {
+                    "streams": [{**stream, "codec_name": "hevc", "field_order": target_order}],
+                    "format": {"duration": "2"},
+                }
+                with mock.patch.object(VIDEO, "video_frame_timings", return_value=frames) as decode:
+                    errors = VIDEO._compare_video_probe_metadata(
+                        Path("source.mp4"),
+                        Path("target.mp4"),
+                        source,
+                        target,
+                        "hevc",
+                        (64, 48),
+                        False,
+                        None,
+                    )
+                self.assertEqual(errors, [])
+                self.assertEqual(decode.call_count, 2)
+                self.assertEqual(source["streams"][0]["field_order"], source_order)
+                self.assertEqual(target["streams"][0]["field_order"], target_order)
+
+        for invalid_side in (0, 1):
+            for interlaced in (True, None):
+                with self.subTest(invalid_side=invalid_side, interlaced=interlaced):
+                    decoded = [frames, frames]
+                    decoded[invalid_side] = (frames[0], VIDEO.FrameTiming(1, 1, interlaced))
+                    with mock.patch.object(VIDEO, "video_frame_timings", side_effect=decoded):
+                        with self.assertRaisesRegex(CORE.MediaError, "field order"):
+                            VIDEO._compare_video_probe_metadata(
+                                Path("source.mp4"),
+                                Path("target.mp4"),
+                                source,
+                                target,
+                                "hevc",
+                                (64, 48),
+                                False,
+                                None,
+                            )
 
     def test_fixed_hevc_arguments_and_expected_dimensions(self) -> None:
         self.assertEqual(
@@ -906,7 +1030,7 @@ class ValidationTests(unittest.TestCase):
             "format": dict(source_probe["format"]),
             "chapters": [],
         }
-        frames = (VIDEO.FrameTiming(0.0, 1.0),)
+        frames = (VIDEO.FrameTiming(0.0, 1.0, False),)
         source_digest = VIDEO.PacketDigest(2, "a" * 64, 0)
         target_digest = VIDEO.PacketDigest(2, "b" * 64, 0)
 
@@ -964,6 +1088,7 @@ class ValidationTests(unittest.TestCase):
                     "start_time": "0.017800",
                     "duration": "11.264656",
                     "nb_frames": "344",
+                    "field_order": "progressive",
                     "has_b_frames": 0,
                     **colors,
                 }
@@ -1664,6 +1789,59 @@ class ValidationTests(unittest.TestCase):
                 with self.assertRaisesRegex(CORE.MediaError, "Malformed video frame timing"):
                     VIDEO.video_frame_timings(Path("source.mp4"))
 
+    def test_video_frame_interlace_flags_fail_closed(self) -> None:
+        for value in (0, 1, None, "0", "unknown", False, True, 0.0, 2):
+            with self.subTest(value=value):
+                frame = {"best_effort_timestamp_time": "0", "duration_time": "1"}
+                if value is not None:
+                    frame["interlaced_frame"] = value
+                result = subprocess.CompletedProcess(
+                    [], 0, stdout=json.dumps({"frames": [frame]}), stderr=""
+                )
+                with (
+                    mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
+                    mock.patch.object(VIDEO, "run", return_value=result),
+                ):
+                    frames = VIDEO.video_frame_timings(Path("source.mp4"))
+                stream = {"field_order": "unknown", "nb_frames": "1"}
+                if type(value) is int and value == 0:
+                    self.assertEqual(
+                        VIDEO.progressive_hevc_stream(stream, frames)["field_order"], "progressive"
+                    )
+                else:
+                    with self.assertRaisesRegex(CORE.MediaError, "field order"):
+                        VIDEO.progressive_hevc_stream(stream, frames)
+
+    def test_progressive_frame_proof_rejects_malformed_reported_counts(self) -> None:
+        frames = (VIDEO.FrameTiming(0, 1, False),)
+        for count in ("N/A", "0", "2", True, "invalid"):
+            with self.subTest(count=count):
+                with self.assertRaisesRegex(CORE.MediaError, "frame count"):
+                    VIDEO.progressive_hevc_stream({"nb_frames": count}, frames)
+
+    def test_video_frame_probe_rejects_decode_errors_and_empty_data(self) -> None:
+        valid = '{"frames":[{"best_effort_timestamp_time":"0","duration_time":"1","interlaced_frame":0}]}'
+        for output, diagnostics in (
+            (valid, "decode error"),
+            ("{}", ""),
+            ('{"frames":[]}', ""),
+            ("invalid", ""),
+        ):
+            with self.subTest(output=output, diagnostics=diagnostics):
+                result = subprocess.CompletedProcess([], 0, stdout=output, stderr=diagnostics)
+                with (
+                    mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
+                    mock.patch.object(VIDEO, "run", return_value=result),
+                    self.assertRaises(CORE.MediaError),
+                ):
+                    VIDEO.video_frame_timings(Path("source.mp4"))
+        with (
+            mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
+            mock.patch.object(VIDEO, "run", side_effect=CORE.MediaError("Command failed")),
+            self.assertRaisesRegex(CORE.MediaError, "Command failed"),
+        ):
+            VIDEO.video_frame_timings(Path("source.mp4"))
+
     def test_hevc_verification_requires_expected_dimensions(self) -> None:
         source = {
             "streams": [
@@ -1782,6 +1960,63 @@ class PathSafetyTests(unittest.TestCase):
                 overrides=METADATA.Overrides(),
                 force=False,
             )
+
+    def test_failed_field_order_proof_preserves_source_and_forced_output(self) -> None:
+        output = self.directory / "output.mp4"
+        output.write_bytes(b"existing output")
+        stream = {
+            "index": 0,
+            "codec_type": "video",
+            "codec_name": "h264",
+            "width": 64,
+            "height": 48,
+            "pix_fmt": "yuv420p",
+            "nb_frames": "1",
+            "duration": "1",
+        }
+        source_probe = {"streams": [stream], "format": {"duration": "1"}}
+        target_probe = {
+            "streams": [{**stream, "codec_name": "hevc"}],
+            "format": {"duration": "1"},
+        }
+        invalid_frames = (VIDEO.FrameTiming(0, 1, True),)
+        for failure_stage in ("preflight", "verification"):
+            with self.subTest(failure_stage=failure_stage):
+                with (
+                    mock.patch.object(OPERATIONS, "mp4_layout", return_value=None),
+                    mock.patch.object(
+                        OPERATIONS, "copy_transform_without_ffmpeg", return_value=False
+                    ),
+                    mock.patch.object(OPERATIONS, "probe", return_value=source_probe),
+                    mock.patch.object(OPERATIONS, "ffmpeg_run") as encode,
+                    mock.patch.object(VIDEO, "video_frame_timings", return_value=invalid_frames),
+                    contextlib.ExitStack() as stack,
+                ):
+                    if failure_stage == "verification":
+                        stack.enter_context(
+                            mock.patch.object(OPERATIONS, "ffmpeg_transform", return_value=(64, 48))
+                        )
+                        stack.enter_context(mock.patch.object(VIDEO, "exif_json", return_value={}))
+                        stack.enter_context(
+                            mock.patch.object(METADATA, "exif_json", return_value={})
+                        )
+                        stack.enter_context(
+                            mock.patch.object(
+                                VIDEO, "probe", side_effect=[source_probe, target_probe]
+                            )
+                        )
+                    with self.assertRaisesRegex(CORE.MediaError, "field order"):
+                        OPERATIONS.transform(
+                            self.source,
+                            output,
+                            mode="hevc",
+                            overrides=METADATA.Overrides(),
+                            force=True,
+                        )
+                encode.assert_not_called()
+                self.assertEqual(self.source.read_bytes(), b"source")
+                self.assertEqual(output.read_bytes(), b"existing output")
+                self.assertEqual(set(self.directory.iterdir()), {self.source, output})
 
     def test_writable_paths_reject_symlinks(self) -> None:
         target = self.directory / "target.mp4"
@@ -2381,7 +2616,6 @@ class IntegrationTests(unittest.TestCase):
     def test_hevc_downscale_allows_hevc_source(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
-            output = Path(temporary) / "output.mp4"
             subprocess.run(
                 [
                     "ffmpeg",
@@ -2410,20 +2644,39 @@ class IntegrationTests(unittest.TestCase):
                 check=True,
             )
             pad_mp4(source)
-            OPERATIONS.transform(
-                source,
-                output,
-                mode="hevc",
-                overrides=METADATA.Overrides(),
-                force=False,
-                max_long_edge=32,
-            )
-            output_stream = VIDEO.video_stream(VIDEO.probe(output))
-            self.assertIsNotNone(output_stream)
-            assert output_stream is not None
-            self.assertEqual(output_stream["codec_name"], "hevc")
-            self.assertEqual(VIDEO.effective_dimensions(output_stream), (32, 24))
-            VIDEO.verify_files(source, output, max_long_edge=32)
+            original_probe = VIDEO.probe
+            source_bytes = source.read_bytes()
+            for field_order in ("progressive", None, "unknown"):
+                with self.subTest(field_order=field_order):
+                    output = Path(temporary) / f"output-{field_order}.mp4"
+
+                    def field_order_probe(path: Path) -> dict:
+                        data = original_probe(path)
+                        if path == source:
+                            stream = VIDEO.video_streams(data)[0]
+                            if field_order is None:
+                                stream.pop("field_order", None)
+                            else:
+                                stream["field_order"] = field_order
+                        return data
+
+                    with (
+                        mock.patch.object(VIDEO, "probe", side_effect=field_order_probe),
+                        mock.patch.object(OPERATIONS, "probe", side_effect=field_order_probe),
+                    ):
+                        OPERATIONS.transform(
+                            source,
+                            output,
+                            mode="hevc",
+                            overrides=METADATA.Overrides(),
+                            force=False,
+                            max_long_edge=32,
+                        )
+                        VIDEO.verify_files(source, output, max_long_edge=32)
+                    output_stream = VIDEO.video_streams(original_probe(output))[0]
+                    self.assertEqual(output_stream["codec_name"], "hevc")
+                    self.assertEqual(VIDEO.effective_dimensions(output_stream), (32, 24))
+                    self.assertEqual(source.read_bytes(), source_bytes)
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_scaled_hevc_normalizes_anamorphic_video(self) -> None:

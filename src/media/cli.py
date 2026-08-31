@@ -101,7 +101,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     item.add_argument("--force", action="store_true")
     add_override_arguments(item)
-    item = commands.add_parser("hevc")
+    item = commands.add_parser(
+        "hevc",
+        description="Convert progressive video to HEVC; missing field order is verified by decoding every frame.",
+    )
     item.add_argument("input")
     item.add_argument("output")
     hevc_size = item.add_mutually_exclusive_group()
