@@ -1,3 +1,3 @@
 """Safe photo and video archive command-line tools."""
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
