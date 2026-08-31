@@ -19,6 +19,7 @@ from typing import Any
 
 from .console import interactive, stage, status, styled
 from .core import (
+    IMAGE_EXTENSIONS,
     MEDIA_EXTENSIONS,
     VIDEO_EXTENSIONS,
     MediaError,
@@ -65,6 +66,16 @@ from .video import (
 )
 
 FILENAME_TIMESTAMP = re.compile(r"(\d{8})_(\d{6})")
+IMAGE_FORMATS = {
+    ("JPEG", "image/jpeg"): (".jpg", ".jpeg"),
+    ("PNG", "image/png"): (".png",),
+    ("APNG", "image/apng"): (".png",),
+    ("WEBP", "image/webp"): (".webp",),
+    ("WEBP (lossless)", "image/webp"): (".webp",),
+    ("Extended WEBP", "image/webp"): (".webp",),
+    ("Extended WEBP (lossless)", "image/webp"): (".webp",),
+    ("HEIC", "image/heic"): (".heic",),
+}
 
 
 @dataclass(frozen=True)
@@ -78,6 +89,13 @@ class PreparedEdit:
 class OutputTarget:
     path: Path
     identity: tuple[int, int, int, int] | None
+
+
+@dataclass(frozen=True)
+class ExtensionFix:
+    source: Path
+    output: Path
+    identity: tuple[int, int, int, int]
 
 
 def validate_output_path(source: Path, value: str | Path, force: bool) -> OutputTarget:
@@ -787,13 +805,34 @@ def validation_files(path_value: str | Path) -> list[Path]:
     )
 
 
-def archive_gps_errors(path: Path) -> list[str]:
+def image_extension(path: Path, metadata: dict[str, Any]) -> str:
+    file_type = metadata.get("File:FileType")
+    mime_type = metadata.get("File:MIMEType")
+    if not isinstance(file_type, str) or not isinstance(mime_type, str):
+        raise MediaError("missing detected image format")
+    extensions = IMAGE_FORMATS.get((file_type, mime_type))
+    if extensions is None:
+        raise MediaError(f"unsupported or ambiguous image format: {file_type} ({mime_type})")
+    suffix = path.suffix.lower()
+    return suffix if suffix in extensions else extensions[0]
+
+
+def archive_metadata_errors(path: Path) -> list[str]:
     try:
-        if not has_valid_gps(exif_json(path)):
-            return ["missing or invalid GPS coordinates"]
+        metadata = exif_json(path)
     except MediaError as error:
         return [str(error)]
-    return []
+    errors = [] if has_valid_gps(metadata) else ["missing or invalid GPS coordinates"]
+    if path.suffix.lower() in IMAGE_EXTENSIONS:
+        try:
+            extension = image_extension(path, metadata)
+            if extension != path.suffix.lower():
+                errors.append(
+                    f"image extension mismatch: expected {extension}, found {path.suffix}"
+                )
+        except MediaError as error:
+            errors.append(str(error))
+    return errors
 
 
 def archive_video_errors(path: Path) -> list[str]:
@@ -809,7 +848,7 @@ def archive_video_errors(path: Path) -> list[str]:
 
 
 def archive_file_errors(path: Path) -> list[str]:
-    errors = archive_gps_errors(path)
+    errors = archive_metadata_errors(path)
     if not has_filename_timestamp(path):
         errors.append("name has no valid YYYYMMDD_HHMMSS timestamp")
     errors.extend(archive_video_errors(path))
@@ -848,3 +887,84 @@ def validate_archive(path_value: str | Path = ".") -> int:
             failed.append(path)
     print_archive_summary(files, failed)
     return 1 if failed else 0
+
+
+def prepare_extension_fixes(files: Sequence[Path]) -> list[ExtensionFix]:
+    fixes: list[ExtensionFix] = []
+    outputs: set[Path] = set()
+    for path in files:
+        source = require_writable_file(path)
+        identity = file_identity(source)
+        extension = image_extension(source, exif_json(source))
+        if source.suffix.lower() == extension:
+            continue
+        output = source.with_suffix(extension)
+        if os.path.lexists(output) or output in outputs:
+            raise MediaError(f"Extension fix destination already exists or collides: {output}")
+        outputs.add(output)
+        fixes.append(ExtensionFix(source, output, identity))
+    return fixes
+
+
+def require_fix_identity(path: Path, identity: tuple[int, int, int, int]) -> None:
+    if path.is_symlink() or not path.is_file() or file_identity(path) != identity:
+        raise MediaError(f"File changed during extension fix: {path}")
+
+
+def publish_extension_fixes(fixes: Sequence[ExtensionFix]) -> None:
+    linked: list[ExtensionFix] = []
+    try:
+        # Exclusive links prevent overwriting a destination even if it appears after preflight.
+        # Keep every original name until all destination links have been verified.
+        for item in fixes:
+            require_fix_identity(item.source, item.identity)
+            os.link(item.source, item.output, follow_symlinks=False)
+            linked.append(item)
+            require_fix_identity(item.output, item.identity)
+        for item in linked:
+            require_fix_identity(item.source, item.identity)
+            require_fix_identity(item.output, item.identity)
+            item.source.unlink()
+    except BaseException as error:
+        rollback_errors = []
+        for item in reversed(linked):
+            try:
+                require_fix_identity(item.output, item.identity)
+                if not os.path.lexists(item.source):
+                    os.link(item.output, item.source, follow_symlinks=False)
+                require_fix_identity(item.source, item.identity)
+                item.output.unlink()
+            except (OSError, MediaError) as rollback_error:
+                rollback_errors.append(f"{item.output}: {rollback_error}")
+        if rollback_errors:
+            raise MediaError(
+                f"Extension fix failed: {error}\nRollback incomplete; retained paths:\n  - "
+                + "\n  - ".join(rollback_errors)
+            ) from error
+        if not isinstance(error, Exception):
+            raise
+        raise MediaError(f"Extension fix failed: {error}") from error
+
+
+def fix_extensions(path_value: str | Path = ".", *, dry_run: bool = False) -> None:
+    requested = Path(path_value).expanduser()
+    if requested.is_symlink():
+        raise MediaError(f"Refusing a symbolic-link target: {requested}")
+    files = [
+        path for path in validation_files(requested) if path.suffix.lower() in IMAGE_EXTENSIONS
+    ]
+    if not files:
+        raise MediaError("No supported image files found.")
+    require_tool("exiftool")
+    try:
+        fixes = prepare_extension_fixes(files)
+        if not dry_run:
+            publish_extension_fixes(fixes)
+    except OSError as error:
+        raise MediaError(f"Extension fix failed: {error}") from error
+    for item in fixes:
+        status(f"{'Would rename' if dry_run else 'Renamed'}: {item.source} -> {item.output}")
+    status(
+        f"{'Would fix' if dry_run else 'Fixed'}: {len(fixes)} file(s); "
+        f"unchanged: {len(files) - len(fixes)} file(s)"
+    )
