@@ -1874,6 +1874,11 @@ def assert_hevc_supported(data: dict[str, Any], *, max_long_edge: int | None = N
         raise MediaError("The HEVC preset requires exactly one video stream.")
     stream = streams[0]
     validated_stream_rotation(stream)
+    if stream.get("codec_name") == "hevc" and not hevc_downscale_requested(stream, max_long_edge):
+        raise MediaError(
+            "Input already uses HEVC; use `-r 1080p` only to downscale a larger "
+            "video, or use `media remux INPUT OUTPUT`."
+        )
     if stream.get("field_order") != "progressive":
         raise MediaError(
             "The HEVC preset refuses interlaced or unknown field order: "
@@ -1886,11 +1891,6 @@ def assert_hevc_supported(data: dict[str, Any], *, max_long_edge: int | None = N
         "dovi" in item or "mastering display" in item for item in side_types
     ):
         raise MediaError("The HEVC preset refuses HDR/Dolby Vision.")
-    if stream.get("codec_name") == "hevc" and not hevc_downscale_requested(stream, max_long_edge):
-        raise MediaError(
-            "Input already uses HEVC; use `-r 1080p` only to downscale a larger "
-            "video, or use `media remux INPUT OUTPUT`."
-        )
     pixel_format = str(stream.get("pix_fmt", ""))
     alpha_prefixes = ("abgr", "argb", "ayuv", "bgra", "gbrap", "rgba", "ya", "yuva")
     if pixel_format.startswith(alpha_prefixes) or pixel_format == "pal8":
