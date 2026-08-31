@@ -32,6 +32,11 @@ pipx install . --force
 
 Run `media --help` or `media COMMAND --help` for long-form editing commands and metadata options.
 
+Status labels use restrained terminal colors; set `NO_COLOR=1` to disable colors. Redirected output stays plain,
+and `TERM=dumb` disables colors and live progress. Progress and operational messages go to stderr; results stay on
+stdout. Interactive transforms show metadata/verification stages, while redirected FFmpeg progress reports only
+completion or failure. Failed FFmpeg runs include the command and the last 50 diagnostic lines.
+
 ## Examples
 
 ```shell
@@ -49,7 +54,8 @@ media hevc input.mp4 output.mp4 -r 1080p
 ```
 
 Metadata changes without `FILE` apply to supported files directly in the current directory. This does not recurse into
-subdirectories. Dates without a time are stored at noon. Explicit MP4/MOV times are interpreted as UTC.
+subdirectories. Multi-file edits report each updated path, then a count and elapsed-time summary, only after the whole
+batch is published successfully. Dates without a time are stored at noon. Explicit MP4/MOV times are interpreted as UTC.
 
 `media validate` checks supported files directly in the current directory, or only the supplied file. Each file must
 contain GPS coordinates and a valid `YYYYMMDD_HHMMSS` timestamp somewhere in its name; arbitrary prefixes and suffixes

@@ -1,0 +1,267 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from media import cli, console, operations, short
+from media.core import MediaError
+from media.metadata import Overrides
+
+
+def terminal() -> io.StringIO:
+    stream = io.StringIO()
+    stream.isatty = lambda: True
+    return stream
+
+
+class ConsoleTests(unittest.TestCase):
+    def setUp(self) -> None:
+        environment = mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": ""})
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def test_colors_only_the_label_and_preserves_literal_detail(self) -> None:
+        for tone, color in console.COLORS.items():
+            with self.subTest(tone=tone), contextlib.redirect_stdout(terminal()) as output:
+                console.status("Output: /tmp/[red] clip.mp4", tone)
+                self.assertEqual(
+                    output.getvalue(), f"\x1b[{color}mOutput:\x1b[0m /tmp/[red] clip.mp4\n"
+                )
+
+    def test_redirected_output_is_plain(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            console.status("OK: clip.mp4", "success")
+        self.assertEqual(output.getvalue(), "OK: clip.mp4\n")
+
+    def test_terminal_and_no_color_settings(self) -> None:
+        for environment in (
+            {"NO_COLOR": "1"},
+            {"NO_COLOR": "0"},
+            {"TERM": "dumb"},
+            {"TERM": "unknown"},
+        ):
+            with self.subTest(environment=environment), mock.patch.dict(os.environ, environment):
+                with contextlib.redirect_stdout(terminal()) as output:
+                    console.status("OK: clip.mp4", "success")
+                self.assertEqual(output.getvalue(), "OK: clip.mp4\n")
+
+    def test_stdout_and_stderr_detect_terminals_independently(self) -> None:
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(terminal()) as error,
+        ):
+            console.status("Output: clip.mp4", "success")
+            console.status("Warning: example", "warning", stderr=True)
+        self.assertNotIn("\x1b", output.getvalue())
+        self.assertEqual(error.getvalue(), "\x1b[33mWarning:\x1b[0m example\n")
+
+    def test_stages_are_interactive_stderr_only(self) -> None:
+        for stream, expected in ((terminal(), True), (io.StringIO(), False)):
+            with (
+                self.subTest(interactive=expected),
+                contextlib.redirect_stdout(io.StringIO()) as output,
+                contextlib.redirect_stderr(stream),
+            ):
+                console.stage("Verifying...")
+            self.assertEqual(output.getvalue(), "")
+            self.assertEqual(bool(stream.getvalue()), expected)
+
+    def test_no_color_keeps_live_progress_but_dumb_terminal_disables_it(self) -> None:
+        with mock.patch.dict(os.environ, {"NO_COLOR": "1"}):
+            self.assertTrue(console.interactive(terminal()))
+        with mock.patch.dict(os.environ, {"TERM": "dumb"}):
+            self.assertFalse(console.interactive(terminal()))
+
+    def test_errors_keep_exit_status_and_stderr(self) -> None:
+        with (
+            mock.patch.object(cli, "main", side_effect=MediaError("example")),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(terminal()) as error,
+        ):
+            self.assertEqual(cli.entrypoint(), 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(error.getvalue(), "\x1b[31mError:\x1b[0m example\n")
+
+    def test_help_documents_color_control_for_both_interfaces(self) -> None:
+        for parser in (cli.build_parser(), short.build_parser()):
+            self.assertIn("NO_COLOR=1", parser.format_help())
+
+    def test_progress_is_cropped_before_adding_style(self) -> None:
+        with (
+            mock.patch.object(operations.time, "monotonic", return_value=1),
+            contextlib.redirect_stderr(terminal()) as output,
+        ):
+            operations.read_ffmpeg_output(
+                ["frame=42\n", "progress=continue\n", "progress=end\n"],
+                label="Encoding",
+                started=0,
+                duration_seconds=None,
+                show_eta=False,
+                interactive=True,
+                terminal_width=12,
+            )
+        self.assertEqual(output.getvalue(), "\x1b[2K\r\x1b[36mEncoding: el\x1b[0m" * 2)
+
+    def test_ffmpeg_diagnostics_are_bounded_and_exclude_progress(self) -> None:
+        diagnostics = operations.read_ffmpeg_output(
+            [*(f"diagnostic {i}\n" for i in range(100)), "frame=42\n", "progress=end\n"],
+            label="Processing",
+            started=0,
+            duration_seconds=None,
+            show_eta=False,
+            interactive=False,
+            terminal_width=80,
+        )
+        self.assertEqual(diagnostics.maxlen, 50)
+        self.assertEqual(list(diagnostics), [f"diagnostic {i}" for i in range(50, 100)])
+
+    def test_ffmpeg_failure_retains_command_and_last_diagnostics(self) -> None:
+        process = mock.Mock()
+        process.stderr = io.StringIO("".join(f"diagnostic {i}\n" for i in range(60)))
+        process.wait.return_value = 1
+        with (
+            mock.patch.object(operations, "require_tool", return_value="ffmpeg"),
+            mock.patch.object(operations.subprocess, "Popen", return_value=process),
+            mock.patch.object(operations.time, "monotonic", side_effect=[0, 3]),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as error,
+            self.assertRaises(MediaError) as raised,
+        ):
+            operations.ffmpeg_run(["-i", "input clip.mp4", "output.mp4"])
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(error.getvalue(), "Processing failed: elapsed 00:00:03\n")
+        self.assertIn("Command failed (1): ffmpeg", str(raised.exception))
+        self.assertIn("'input clip.mp4'", str(raised.exception))
+        self.assertNotIn("diagnostic 9\n", str(raised.exception))
+        self.assertIn("diagnostic 10\n", str(raised.exception))
+        self.assertTrue(str(raised.exception).endswith("diagnostic 59"))
+
+    def test_ffmpeg_launch_failure_includes_command_without_success_output(self) -> None:
+        with (
+            mock.patch.object(operations, "require_tool", return_value="/tools/ffmpeg"),
+            mock.patch.object(
+                operations.subprocess, "Popen", side_effect=OSError("permission denied")
+            ),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as error,
+            self.assertRaises(MediaError) as raised,
+        ):
+            operations.ffmpeg_run(["-i", "input clip.mp4", "output.mp4"])
+        self.assertIn("Could not run /tools/ffmpeg", str(raised.exception))
+        self.assertIn("-i 'input clip.mp4' output.mp4", str(raised.exception))
+        self.assertTrue(str(raised.exception).endswith(": permission denied"))
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(error.getvalue(), "")
+
+    def test_ffmpeg_success_is_quiet_on_stdout_and_dumb_terminal(self) -> None:
+        process = mock.Mock()
+        process.stderr = io.StringIO("progress=end\n")
+        process.wait.return_value = 0
+        with (
+            mock.patch.dict(os.environ, {"TERM": "dumb"}),
+            mock.patch.object(operations, "require_tool", return_value="ffmpeg"),
+            mock.patch.object(operations.subprocess, "Popen", return_value=process),
+            mock.patch.object(operations.time, "monotonic", side_effect=[0, 1, 3]),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(terminal()) as error,
+        ):
+            operations.ffmpeg_run(["-i", "input.mp4", "output.mp4"])
+        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(error.getvalue(), "Processing complete: elapsed 00:00:03\n")
+
+
+class BatchOutputTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.paths = [self.directory / "a.jpg", self.directory / "b.jpg"]
+        for path in self.paths:
+            path.write_bytes(b"original")
+        self.overrides = Overrides(tagadd=["test"])
+        self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.enterContext(
+            mock.patch.object(
+                operations,
+                "apply_overrides",
+                side_effect=lambda path, *_args, **_kwargs: path.write_bytes(b"edited"),
+            )
+        )
+        self.verify = self.enterContext(
+            mock.patch.object(operations, "compare_metadata", return_value=[])
+        )
+
+    def test_summary_and_paths_only_follow_successful_publication(self) -> None:
+        real_publish = operations.publish_edits
+
+        def publish(prepared: list[operations.PreparedEdit]) -> None:
+            self.assertEqual(self.stdout.getvalue(), "")
+            real_publish(prepared)
+
+        with (
+            mock.patch.object(operations, "publish_edits", side_effect=publish),
+            mock.patch.object(operations.time, "monotonic", side_effect=[10, 13.8]),
+        ):
+            operations.edit_directory(self.directory, self.overrides)
+        self.assertEqual(
+            self.stdout.getvalue(),
+            f"Updated: {self.paths[0]}\nUpdated: {self.paths[1]}\n"
+            "Summary: 2 files updated | elapsed 00:00:03\n",
+        )
+        self.assertEqual(self.stderr.getvalue(), f"Preparing: 2 media files in {self.directory}\n")
+        for path in self.paths:
+            self.assertEqual(path.read_bytes(), b"edited")
+        self.assertEqual(sorted(self.directory.iterdir()), self.paths)
+
+    def test_preparation_failure_has_no_success_output_and_keeps_originals(self) -> None:
+        self.verify.side_effect = [[], ["simulated metadata mismatch"]]
+        with self.assertRaisesRegex(MediaError, "verification failed"):
+            operations.edit_directory(self.directory, self.overrides)
+        self.assertEqual(self.stdout.getvalue(), "")
+        for path in self.paths:
+            self.assertEqual(path.read_bytes(), b"original")
+        self.assertEqual(sorted(self.directory.iterdir()), self.paths)
+
+    def test_publication_failure_rolls_back_without_success_output(self) -> None:
+        real_replace = os.replace
+        replacements = 0
+
+        def replace(source: Path, target: Path) -> None:
+            nonlocal replacements
+            replacements += 1
+            if replacements == 4:
+                raise OSError("simulated second publication failure")
+            real_replace(source, target)
+
+        with (
+            mock.patch.object(operations.os, "replace", side_effect=replace),
+            self.assertRaisesRegex(MediaError, "publication failed"),
+        ):
+            operations.edit_directory(self.directory, self.overrides)
+        self.assertEqual(self.stdout.getvalue(), "")
+        for path in self.paths:
+            self.assertEqual(path.read_bytes(), b"original")
+        self.assertEqual(sorted(self.directory.iterdir()), self.paths)
+
+    def test_one_file_directory_omits_redundant_summary(self) -> None:
+        self.paths[1].unlink()
+        operations.edit_directory(self.directory, self.overrides)
+        self.assertEqual(self.stdout.getvalue(), f"Updated: {self.paths[0]}\n")
+        self.assertEqual(self.stderr.getvalue(), f"Preparing: 1 media file in {self.directory}\n")
+
+    def test_explicit_single_file_output_is_unchanged(self) -> None:
+        operations.edit_file(self.paths[0], self.overrides)
+        self.assertEqual(self.stdout.getvalue(), f"Updated: {self.paths[0]}\n")
+        self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_empty_directory_does_not_report_success(self) -> None:
+        for path in self.paths:
+            path.unlink()
+        with self.assertRaisesRegex(MediaError, "No supported media files"):
+            operations.edit_directory(self.directory, self.overrides)
+        self.assertEqual(self.stdout.getvalue(), "")
+        self.assertEqual(self.stderr.getvalue(), "")

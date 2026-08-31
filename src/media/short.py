@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
+from .console import OUTPUT_HELP
 from .metadata import Overrides
 from .operations import edit_directory, edit_file, inspect_file, metadata_copy
 
@@ -24,7 +25,10 @@ def build_parser() -> argparse.ArgumentParser:
   media metadatacopy SOURCE TARGET
   media remux INPUT OUTPUT [options]
   media hevc INPUT OUTPUT [options]
-  media verify SOURCE OUTPUT""",
+  media verify SOURCE OUTPUT"""
+        + "\n\n"
+        + OUTPUT_HELP
+        + "\nMulti-file edits end with an updated-file count and elapsed time after publication.",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     parser.add_argument("file", nargs="?")

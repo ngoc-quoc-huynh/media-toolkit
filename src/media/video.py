@@ -14,6 +14,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Sequence
 
+from .console import stage, status
 from .core import MediaError, media_kind, require_file, require_tool, run
 from .metadata import (
     Overrides,
@@ -1850,6 +1851,7 @@ def verify_files(
     expected_dimensions = _resolve_expected_dimensions(
         source_path, resolved_mode, expected_dimensions, max_long_edge
     )
+    stage("Verifying metadata and media preservation...")
     errors = compare_metadata(
         source_path,
         target_path,
@@ -1861,7 +1863,7 @@ def verify_files(
     )
     if errors:
         raise MediaError("Verification failed:\n  - " + "\n  - ".join(errors))
-    print("Verification: OK")
+    status("Verification: OK", "success")
 
 
 def assert_hevc_supported(data: dict[str, Any], *, max_long_edge: int | None = None) -> None:
