@@ -28,6 +28,7 @@ KEYS_GPS_COORDINATES_TAG = "Keys:GPSCoordinates"
 LOCATION_INFORMATION_TAG = "UserData:LocationInformation"
 IMAGE_MIME_TYPE_TAG = "File:Main:MIMEType"
 IMAGE_ORIENTATION_SUFFIX = ":Orientation"
+IMAGE_ROTATION_SUFFIX = ":Rotation"
 EXIF_IMAGE_ORIENTATION_TAG = "IFD0:Main:Orientation"
 XMP_IMAGE_ORIENTATION_TAG = "XMP-tiff:Main:Orientation"
 HEIC_ROTATION_TAG = "QuickTime:Main:Rotation"
@@ -533,7 +534,8 @@ def image_rotation_metadata(path: Path) -> dict[str, Any]:
         # Family 4 counts repeated tag names even across different metadata groups.
         name = re.sub(r":Copy\d+(?=:)", "", key)
         if name in metadata and (
-            metadata[name] != value or name.endswith((IMAGE_ORIENTATION_SUFFIX, ":Rotation"))
+            metadata[name] != value
+            or name.endswith((IMAGE_ORIENTATION_SUFFIX, IMAGE_ROTATION_SUFFIX))
         ):
             raise MediaError(f"Ambiguous image metadata: {name}")
         metadata[name] = value
@@ -569,7 +571,9 @@ def _validate_image_rotation_consistency(metadata: dict[str, Any]) -> None:
         for key in (EXIF_IMAGE_ORIENTATION_TAG, XMP_IMAGE_ORIENTATION_TAG)
         if key in metadata
     ]
-    rotations = {key: value for key, value in metadata.items() if key.endswith(":Rotation")}
+    rotations = {
+        key: value for key, value in metadata.items() if key.endswith(IMAGE_ROTATION_SUFFIX)
+    }
     if metadata.get(IMAGE_MIME_TYPE_TAG) == HEIC_MIME_TYPE:
         value = rotations.get(HEIC_ROTATION_TAG)
         if len(rotations) != 1 or type(value) is not int or value not in range(4):
@@ -649,8 +653,56 @@ def compare_image_rotation(
     return errors
 
 
+IMAGE_GEOMETRY_TAGS = (
+    "Orientation",
+    "Rotation",
+    "Mirroring",
+    "ExifImageWidth",
+    "ExifImageHeight",
+    "ImageWidth",
+    "ImageHeight",
+    "PixelXDimension",
+    "PixelYDimension",
+)
+
+
+def image_geometry(path: Path) -> dict[str, Any]:
+    raw = exif_json(path, ("-G1:4", *(f"-{tag}" for tag in IMAGE_GEOMETRY_TAGS)))
+    values: dict[str, Any] = {}
+    for key, value in raw.items():
+        if key == "SourceFile":
+            continue
+        name = re.sub(r":Copy\d+(?=:)", "", key)
+        if name in values and (
+            values[name] != value
+            or name.endswith((IMAGE_ORIENTATION_SUFFIX, IMAGE_ROTATION_SUFFIX, ":Mirroring"))
+        ):
+            raise MediaError(f"Ambiguous image geometry: {name}")
+        values[name] = value
+    return values
+
+
+def _image_geometry_arguments(geometry: dict[str, Any]) -> list[str]:
+    arguments: list[str] = []
+    for key, value in geometry.items():
+        group = key.split(":", 1)[0]
+        if group in {"IFD0", "IFD1", "ExifIFD"} or group.startswith("XMP-"):
+            arguments.append(f"-{key}#={value}")
+    return arguments
+
+
+def _run_metadata_write(command: list[str], operation: str) -> None:
+    result = run(command, check=False)
+    detail = (result.stdout or "") + (result.stderr or "")
+    if result.returncode not in (0, 1) or (
+        result.returncode == 1 and "Nothing to do" not in detail
+    ):
+        raise MediaError(f"ExifTool metadata {operation} failed: {detail.strip()}")
+
+
 def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
     kind = media_kind(target)
+    geometry = image_geometry(target) if kind == "image" else None
     cleanup = exif_write_base(False)
     if kind == "image":
         cleanup.extend(
@@ -678,30 +730,22 @@ def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
             ]
         )
     cleanup.append(str(target))
-    cleanup_result = run(cleanup, check=False)
-    cleanup_detail = (cleanup_result.stdout or "") + (cleanup_result.stderr or "")
-    if cleanup_result.returncode not in (0, 1) or (
-        cleanup_result.returncode == 1 and "Nothing to do" not in cleanup_detail
-    ):
-        raise MediaError(f"ExifTool metadata cleanup failed: {cleanup_detail.strip()}")
+    _run_metadata_write(cleanup, "cleanup")
 
     command = exif_write_base(False) + ["-TagsFromFile", str(source)]
-    if kind == "image":
+    if geometry is not None:
         command.extend(
             [
                 "-EXIF:All",
                 XMP_ALL_ARGUMENT,
                 "-IPTC:All",
                 "-ICC_Profile",
-                "--Orientation",
-                "--ExifImageWidth",
-                "--ExifImageHeight",
-                "--ImageWidth",
-                "--ImageHeight",
-                "--PixelXDimension",
-                "--PixelYDimension",
+                *(f"--{tag}" for tag in IMAGE_GEOMETRY_TAGS),
             ]
         )
+        # Restore target-owned EXIF/XMP geometry after the broad metadata cleanup.
+        # Container dimensions and HEIC rotation are read-only here and verified below.
+        command.extend(_image_geometry_arguments(geometry))
     else:
         command.extend(
             [
@@ -719,12 +763,9 @@ def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
             ]
         )
     command.append(str(target))
-    result = run(command, check=False)
-    combined = (result.stdout or "") + (result.stderr or "")
-    if result.returncode not in (0, 1) or (
-        result.returncode == 1 and "Nothing to do" not in combined
-    ):
-        raise MediaError(f"ExifTool metadata restoration failed: {combined.strip()}")
+    _run_metadata_write(command, "restoration")
+    if geometry is not None and image_geometry(target) != geometry:
+        raise MediaError("Metadata copy changed target image orientation or dimensions.")
 
 
 def file_hash(path: Path) -> str:
@@ -781,7 +822,8 @@ def xiaomi_edit_commands(
             remaining -= 1
     for inserted, (source_position, box) in enumerate(sorted(atoms)):
         position = min(source_position, remaining + inserted)
-        commands.extend(["--insert", f"moov:{atom_files[box.kind]}:{position}"])
+        # Bento4 uses ':' as a delimiter; resolve atom basenames from its working directory.
+        commands.extend(["--insert", f"moov:{atom_files[box.kind].name}:{position}"])
     return commands
 
 
@@ -810,12 +852,12 @@ def restore_xiaomi_atoms(source: Path, target: Path) -> AtomBaseline:
     source_layout, target_layout = mp4_layout(source), mp4_layout(target)
     atoms = restorable_xiaomi_atoms(source_layout, target_layout)
     metadata = exif_json(source)
-    with tempfile.TemporaryDirectory(prefix="media-atoms-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="media-atoms-", dir=target.parent) as temporary:
         work = Path(temporary)
         atom_files, hashes = extract_xiaomi_atoms(mp4extract, source, atoms, work)
         commands = xiaomi_edit_commands(target_layout, atoms, atom_files)
         edited = work / f"edited{target.suffix}"
-        run([mp4edit, *commands, str(target), str(edited)])
+        run([mp4edit, *commands, str(target.resolve()), str(edited.resolve())], cwd=work)
         if not edited.is_file() or not edited.stat().st_size:
             raise MediaError("Bento4 did not create a restored output.")
         verify_restored_xiaomi_atoms(mp4extract, edited, atom_files, hashes, work)
