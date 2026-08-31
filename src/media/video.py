@@ -21,6 +21,7 @@ from .metadata import (
     apply_tag_changes,
     camera_values,
     capture_date,
+    compare_image_rotation,
     current_tags,
     date_values,
     exif_capture_date,
@@ -1812,6 +1813,9 @@ def compare_metadata(
     errors.extend(_compare_camera_metadata(source_meta, target_meta))
     errors.extend(_compare_preview_metadata(source_meta, target_meta))
     errors.extend(_compare_xiaomi_metadata(source, target, source_meta, target_meta))
+    image_rotation = overrides.rotation if expected_rotation is None else expected_rotation
+    if kind == "image" and image_rotation is not None:
+        errors.extend(compare_image_rotation(source, target, image_rotation, overrides))
     if kind == "video":
         errors.extend(
             _compare_video_file_metadata(
@@ -1860,9 +1864,10 @@ def _validate_verify_options(
     *,
     max_long_edge: int | None,
     expected_rotation: int | None,
+    image: bool = False,
 ) -> None:
-    if expected_rotation is not None and mode != "remux":
-        raise MediaError("--rotate is only supported by remux verification.")
+    if expected_rotation is not None and mode != ("copy" if image else "remux"):
+        raise MediaError("--rotate requires image metadata or video remux verification.")
     if max_long_edge is not None and mode != "hevc":
         raise MediaError("--maxlongedge is only valid for HEVC verification.")
     if max_long_edge is not None and max_long_edge < 2:
@@ -1904,6 +1909,7 @@ def verify_files(
         resolved_mode,
         max_long_edge=max_long_edge,
         expected_rotation=expected_rotation,
+        image=media_kind(source_path) == "image",
     )
     expected_dimensions = _resolve_expected_dimensions(
         source_path, resolved_mode, expected_dimensions, max_long_edge

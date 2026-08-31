@@ -39,6 +39,7 @@ IMAGE_DATE_TAGS = (
     "XMP-xmp:CreateDate",
     "XMP-photoshop:DateCreated",
 )
+IMAGE_ROTATIONS = {0: 1, -90: 6, 90: 8, 180: 3}
 IMPORTANT_TAGS = (
     "-FileType",
     "-MIMEType",
@@ -69,6 +70,8 @@ IMPORTANT_TAGS = (
     "-VideoFileType",
     "-XMP-digiKam:TagsList",
     "-PreviewImage",
+    "-Orientation",
+    "-Rotation",
 )
 
 
@@ -79,6 +82,7 @@ class Overrides:
     tagadd: list[str] = field(default_factory=list)
     tagremove: list[str] = field(default_factory=list)
     tagsreplace: list[str] = field(default_factory=list)
+    rotation: int | None = None
 
     @property
     def requested(self) -> bool:
@@ -88,6 +92,7 @@ class Overrides:
             or self.tagadd
             or self.tagremove
             or self.tagsreplace
+            or self.rotation is not None
         )
 
 
@@ -302,6 +307,10 @@ def apply_tag_changes(existing: list[str], overrides: Overrides) -> list[str]:
 
 
 def validate_overrides(overrides: Overrides) -> None:
+    if overrides.rotation is not None and (
+        type(overrides.rotation) is not int or overrides.rotation not in IMAGE_ROTATIONS
+    ):
+        raise MediaError("--rotate must be one of: 0, -90, 90, 180")
     if overrides.tagsreplace and (overrides.tagadd or overrides.tagremove):
         raise MediaError("--tagsreplace cannot be combined with --tagadd or --tagremove.")
     if overrides.gps is not None:
@@ -430,6 +439,8 @@ def apply_overrides(path: Path, overrides: Overrides, *, direct_edit: bool) -> N
     kind = media_kind(path)
     before = exif_json(path)
     command = exif_write_base(direct_edit)
+    if overrides.rotation is not None:
+        command.extend(image_rotation_arguments(path, overrides.rotation))
     if overrides.gps is not None:
         command.extend(gps_override_arguments(path, kind, before, overrides.gps))
     if overrides.date is not None:
@@ -437,6 +448,183 @@ def apply_overrides(path: Path, overrides: Overrides, *, direct_edit: bool) -> N
     command.extend(tag_override_arguments(overrides))
     command.append(str(path))
     run(command)
+
+
+def png_preservation_hash(path: Path) -> str:
+    """Hash PNG chunks other than editable EXIF/text; refuse animation chunks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        size = os.fstat(stream.fileno()).st_size
+        if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+            raise MediaError("Invalid PNG signature.")
+        while header := stream.read(8):
+            if len(header) != 8:
+                raise MediaError("Truncated PNG chunk header.")
+            length, kind = int.from_bytes(header[:4], "big"), header[4:]
+            if kind in {b"acTL", b"fcTL", b"fdAT"}:
+                raise MediaError(
+                    "APNG rotation is not supported; animation preservation is unverified."
+                )
+            remaining = length + 4  # payload and CRC
+            if remaining > size - stream.tell():
+                raise MediaError("Truncated PNG chunk.")
+            if kind in {b"eXIf", b"iTXt", b"tEXt", b"zTXt"}:
+                stream.seek(remaining, os.SEEK_CUR)
+            else:
+                digest.update(header)
+                while remaining:
+                    data = stream.read(min(remaining, 1024 * 1024))
+                    if not data:
+                        raise MediaError("Truncated PNG chunk.")
+                    digest.update(data)
+                    remaining -= len(data)
+            if kind == b"IEND":
+                if length or stream.tell() != size:
+                    raise MediaError("Invalid PNG end chunk or trailing data.")
+                return digest.hexdigest()
+    raise MediaError("Missing PNG end chunk.")
+
+
+def image_rotation_metadata(path: Path) -> dict[str, Any]:
+    raw = exif_json(
+        path,
+        (
+            "-G1:3:4",
+            "-api",
+            "ImageHashType=SHA256",
+            "-EXIF:All",
+            "-XMP:All",
+            "-IPTC:All",
+            "-ICC_Profile",
+            "-Orientation",
+            "-Rotation",
+            "-Mirroring",
+            "-ImageWidth",
+            "-ImageHeight",
+            "-ImageDataHash",
+            "-MIMEType",
+            "-ColorSpace",
+            "-ColorComponents",
+            "-ColorTransform",
+            "-BitDepth",
+            "-BitsPerSample",
+            "-YCbCrSubSampling",
+            "-ColorPrimaries",
+            "-TransferCharacteristics",
+            "-MatrixCoefficients",
+            "-VideoFullRangeFlag",
+            "-Warning",
+            "-Error",
+        ),
+        binary=True,
+    )
+    metadata: dict[str, Any] = {}
+    for key, value in raw.items():
+        # Family 4 counts repeated tag names even across different metadata groups.
+        name = re.sub(r":Copy\d+(?=:)", "", key)
+        if name in metadata and (
+            metadata[name] != value or name.endswith((":Orientation", ":Rotation"))
+        ):
+            raise MediaError(f"Ambiguous image metadata: {name}")
+        metadata[name] = value
+    if metadata.get("File:Main:MIMEType") in {"image/png", "image/apng"}:
+        metadata["PNG:Main:PreservationHash"] = png_preservation_hash(path)
+    return metadata
+
+
+def validate_image_rotation_metadata(metadata: dict[str, Any]) -> None:
+    if metadata.get("File:Main:MIMEType") == "image/apng":
+        raise MediaError("APNG rotation is not supported; animation preservation is unverified.")
+    if metadata.get("File:Main:MIMEType") not in {
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        "image/heic",
+    }:
+        raise MediaError("Rotation requires a supported image format.")
+    for name in ("ImageWidth", "ImageHeight"):
+        values = [
+            value
+            for key, value in metadata.items()
+            if key.endswith(f":{name}") and key.split(":")[0] in {"File", "PNG", "RIFF"}
+        ]
+        if not values or any(type(value) is not int or value <= 0 for value in values):
+            raise MediaError("Could not verify stored image dimensions.")
+    for key, value in metadata.items():
+        if key.endswith((":Warning", ":Error", ":Mirroring")):
+            raise MediaError(f"Cannot safely rotate image: {key}={value}")
+        if key.endswith(":Orientation") and (
+            type(value) is not int or value not in IMAGE_ROTATIONS.values()
+        ):
+            raise MediaError("Mirrored or malformed image orientation is not supported.")
+    digest = metadata.get("File:Main:ImageDataHash")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise MediaError("Could not verify the encoded image data hash.")
+    orientations = [
+        metadata[key]
+        for key in ("IFD0:Main:Orientation", "XMP-tiff:Main:Orientation")
+        if key in metadata
+    ]
+    rotations = {key: value for key, value in metadata.items() if key.endswith(":Rotation")}
+    if metadata.get("File:Main:MIMEType") == "image/heic":
+        value = rotations.get("QuickTime:Main:Rotation")
+        if len(rotations) != 1 or type(value) is not int or value not in range(4):
+            raise MediaError("HEIC rotation requires one existing primary image Rotation tag.")
+        orientations.append((1, 8, 3, 6)[value])
+    elif rotations:
+        raise MediaError("Unexpected image rotation metadata.")
+    if len(set(orientations)) > 1:
+        raise MediaError("Conflicting image orientation metadata.")
+    allowed = {"IFD0:Main:Orientation", "IFD1:Main:Orientation", "XMP-tiff:Main:Orientation"}
+    if any(key.endswith(":Orientation") and key not in allowed for key in metadata):
+        raise MediaError("Ambiguous image orientation metadata.")
+
+
+def image_rotation_arguments(path: Path, rotation: int) -> list[str]:
+    if media_kind(path) != "image":
+        raise MediaError("Image --rotate only supports images; use media remux for videos.")
+    metadata = image_rotation_metadata(path)
+    validate_image_rotation_metadata(metadata)
+    arguments = [f"-IFD0:Orientation#={IMAGE_ROTATIONS[rotation]}"]
+    if "XMP-tiff:Main:Orientation" in metadata:
+        arguments.append(f"-XMP-tiff:Orientation#={IMAGE_ROTATIONS[rotation]}")
+    if metadata.get("File:Main:MIMEType") == "image/heic":
+        arguments.append(f"-QuickTime:Rotation#={(rotation // 90) % 4}")
+    return arguments
+
+
+def compare_image_rotation(
+    source: Path, target: Path, rotation: int, overrides: Overrides
+) -> list[str]:
+    before, after = image_rotation_metadata(source), image_rotation_metadata(target)
+    validate_image_rotation_metadata(before)
+    validate_image_rotation_metadata(after)
+    expected = {"IFD0:Main:Orientation": IMAGE_ROTATIONS[rotation]}
+    if "XMP-tiff:Main:Orientation" in before:
+        expected["XMP-tiff:Main:Orientation"] = IMAGE_ROTATIONS[rotation]
+    if before.get("File:Main:MIMEType") == "image/heic":
+        expected["QuickTime:Main:Rotation"] = (rotation // 90) % 4
+    errors = []
+    for key, value in expected.items():
+        if after.get(key) != value:
+            errors.append(f"Image orientation differs: expected {key}={value}")
+    changed = {"IFD0:Main:Orientation", "XMP-tiff:Main:Orientation", "QuickTime:Main:Rotation"}
+    if overrides.gps is not None:
+        changed.update(
+            f"GPS:Main:{name}"
+            for name in ("GPSLatitude", "GPSLatitudeRef", "GPSLongitude", "GPSLongitudeRef")
+        )
+        changed.update(("XMP-exif:Main:GPSLatitude", "XMP-exif:Main:GPSLongitude"))
+    if overrides.date is not None:
+        changed.update(tag.replace(":", ":Main:") for tag in IMAGE_DATE_TAGS)
+    if overrides.tagadd or overrides.tagremove or overrides.tagsreplace:
+        changed.add("XMP-digiKam:Main:TagsList")
+    # ExifTool relocates thumbnail bytes when adding or growing an EXIF directory.
+    changed.update(("SourceFile", "IFD1:Main:ThumbnailOffset"))
+    for key, value in before.items():
+        if key not in changed and after.get(key) != value:
+            errors.append(f"Image data or metadata differs: {key}")
+    return errors
 
 
 def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
