@@ -7,6 +7,7 @@ import argparse
 import sys
 from typing import Sequence
 
+from .console import OUTPUT_HELP, status
 from .core import MediaError
 from .metadata import Overrides
 from .mp4 import REMUX_ROTATIONS
@@ -50,7 +51,9 @@ def overrides_from_args(args: argparse.Namespace) -> Overrides:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="media", description="Safely manage photo/video metadata and conversions."
+        prog="media",
+        description="Safely manage photo/video metadata and conversions.",
+        epilog=OUTPUT_HELP,
     )
     commands = parser.add_subparsers(dest="command", required=True)
     item = commands.add_parser("inspect")
@@ -216,7 +219,7 @@ def entrypoint() -> int:
     try:
         return main()
     except MediaError as error:
-        print(f"Error: {error}", file=sys.stderr)
+        status(f"Error: {error}", "error", stderr=True)
         return 1
 
 

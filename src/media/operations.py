@@ -11,11 +11,13 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .console import interactive, stage, status, styled
 from .core import (
     MEDIA_EXTENSIONS,
     VIDEO_EXTENSIONS,
@@ -182,9 +184,9 @@ def read_ffmpeg_output(
     show_eta: bool,
     interactive: bool,
     terminal_width: int,
-) -> list[str]:
+) -> deque[str]:
     progress: dict[str, str] = {}
-    diagnostics: list[str] = []
+    diagnostics: deque[str] = deque(maxlen=50)
     progress_keys = {
         "bitrate",
         "drop_frames",
@@ -209,7 +211,7 @@ def read_ffmpeg_output(
                 )
                 if interactive:
                     print(
-                        f"\x1b[2K\r{status[:terminal_width]}",
+                        "\x1b[2K\r" + styled(status[:terminal_width], "info", sys.stderr),
                         end="",
                         file=sys.stderr,
                         flush=True,
@@ -239,9 +241,8 @@ def ffmpeg_run(
         "-nostats",
         *arguments,
     ]
-    print(f"FFmpeg: {shlex.join(command)}")
     started = time.monotonic()
-    interactive = sys.stderr.isatty()
+    show_progress = interactive(sys.stderr)
     terminal_width = max(1, shutil.get_terminal_size(fallback=(120, 24)).columns - 1)
     try:
         process = subprocess.Popen(
@@ -252,7 +253,7 @@ def ffmpeg_run(
             bufsize=1,
         )
     except OSError as error:
-        raise MediaError(f"Could not run {command[0]}: {error}") from error
+        raise MediaError(f"Could not run {shlex.join(command)}: {error}") from error
 
     assert process.stderr is not None
     try:
@@ -262,7 +263,7 @@ def ffmpeg_run(
             started=started,
             duration_seconds=duration_seconds,
             show_eta=show_eta,
-            interactive=interactive,
+            interactive=show_progress,
             terminal_width=terminal_width,
         )
     finally:
@@ -270,10 +271,14 @@ def ffmpeg_run(
 
     returncode = process.wait()
     final = f"{label} {'complete' if returncode == 0 else 'failed'}: elapsed {format_elapsed(time.monotonic() - started)}"
-    prefix = "\x1b[2K\r" if interactive else ""
-    print(f"{prefix}{final}", file=sys.stderr, flush=True)
+    prefix = "\x1b[2K\r" if show_progress else ""
+    print(
+        prefix + styled(final, "info" if returncode == 0 else "error", sys.stderr),
+        file=sys.stderr,
+        flush=True,
+    )
     if returncode:
-        detail = "\n".join(diagnostics[-50:]).strip()
+        detail = "\n".join(diagnostics).strip()
         raise MediaError(
             f"Command failed ({returncode}): {shlex.join(command)}"
             + (f"\n{detail}" if detail else "")
@@ -351,7 +356,7 @@ def copy_transform_without_ffmpeg(
     ):
         shutil.copyfile(source, temporary)
         set_display_rotation_matrix(temporary, rotation)
-        print("Rotation metadata updated without re-encoding.")
+        status("Rotation metadata updated without re-encoding.", stderr=True)
         return True
     if (
         mode == "remux"
@@ -360,7 +365,7 @@ def copy_transform_without_ffmpeg(
         and layout.faststart is True
         and same_extension
     ):
-        print("Remux skipped: source is already faststart.")
+        status("Remux skipped: source is already faststart.", stderr=True)
         shutil.copyfile(source, temporary)
         return True
     qt_faststart = shutil.which("qt-faststart")
@@ -375,7 +380,7 @@ def copy_transform_without_ffmpeg(
     ):
         run([qt_faststart, str(source), str(temporary)])
         probe(temporary)
-        print("Faststart relocation complete.")
+        status("Faststart relocation complete.", stderr=True)
         return True
     return False
 
@@ -421,6 +426,7 @@ def ffmpeg_transform(
         show_eta=mode == "hevc",
     )
     probe(temporary)
+    stage("Preserving metadata...")
     copy_metadata_with_exiftool(source, temporary)
     baseline = restore_xiaomi_atoms(source, temporary) if xiaomi else None
     apply_overrides(temporary, overrides, direct_edit=False)
@@ -490,7 +496,7 @@ def transform(
                 + size_summary(source_size, output_size)
             )
         publish(temporary, target)
-        print(f"Output: {output}")
+        status(f"Output: {output}", "success")
         if mode == "hevc":
             print(size_summary(source_size, output_size))
     finally:
@@ -519,7 +525,7 @@ def metadata_copy(source_value: str | Path, target_value: str | Path) -> None:
         if target.is_symlink() or file_identity(target) != target_identity:
             raise MediaError(f"Target changed before publication: {target}")
         os.replace(temporary, target)
-        print(f"Metadata copied to: {target}")
+        status(f"Metadata copied to: {target}", "success")
     finally:
         if temporary.exists():
             temporary.unlink()
@@ -565,9 +571,10 @@ def remove_edit_backups(backups: Sequence[tuple[Path, Path]]) -> None:
         try:
             backup.unlink(missing_ok=True)
         except OSError as error:
-            print(
+            status(
                 f"Warning: could not remove edit backup {backup}: {error}",
-                file=sys.stderr,
+                "warning",
+                stderr=True,
             )
 
 
@@ -603,7 +610,7 @@ def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
 def edit_file(path_value: str | Path, overrides: Overrides) -> None:
     prepared = prepare_edit(path_value, overrides)
     publish_edits((prepared,))
-    print(f"Updated: {prepared.path}")
+    status(f"Updated: {prepared.path}", "success")
 
 
 def edit_directory(directory_value: str | Path, overrides: Overrides) -> None:
@@ -620,17 +627,24 @@ def edit_directory(directory_value: str | Path, overrides: Overrides) -> None:
     )
     if not files:
         raise MediaError(f"No supported media files found in: {directory}")
-    print(f"Updating {len(files)} media file(s) in: {directory}")
+    started = time.monotonic()
+    count = len(files)
+    noun = "file" if count == 1 else "files"
+    status(f"Preparing: {count} media {noun} in {directory}", stderr=True)
     prepared: list[PreparedEdit] = []
     try:
         for path in files:
             prepared.append(prepare_edit(path, overrides))
+        stage(f"Publishing: {count} verified media {noun}")
         publish_edits(prepared)
     finally:
         for item in prepared:
             item.temporary.unlink(missing_ok=True)
     for item in prepared:
-        print(f"Updated: {item.path}")
+        status(f"Updated: {item.path}", "success")
+    if count > 1:
+        elapsed = format_elapsed(time.monotonic() - started)
+        status(f"Summary: {count} files updated | elapsed {elapsed}", "success")
 
 
 def print_mp4_inspection(path: Path) -> None:
@@ -804,17 +818,17 @@ def archive_file_errors(path: Path) -> list[str]:
 
 def print_archive_result(path: Path, errors: Sequence[str]) -> bool:
     if not errors:
-        print(f"OK: {path}")
+        status(f"OK: {path}", "success")
         return True
-    print(f"FAILED: {path}")
+    status(f"FAILED: {path}", "error")
     for error in errors:
         print(f"  - {error}")
     return False
 
 
 def print_archive_summary(files: Sequence[Path], failed: Sequence[Path]) -> None:
-    print(f"\nScanned: {len(files)} file(s)")
-    print(f"Failed: {len(failed)} file(s)")
+    status(f"\nScanned: {len(files)} file(s)")
+    status(f"Failed: {len(failed)} file(s)", "error" if failed else "success")
     if failed:
         print("Failed files:")
         for path in failed:
@@ -824,7 +838,7 @@ def print_archive_summary(files: Sequence[Path], failed: Sequence[Path]) -> None
 def validate_archive(path_value: str | Path = ".") -> int:
     files = validation_files(path_value)
     if not files:
-        print("No supported media files found.")
+        status("No supported media files found.", "warning")
         print_archive_summary(files, ())
         return 1
     require_tool("exiftool")

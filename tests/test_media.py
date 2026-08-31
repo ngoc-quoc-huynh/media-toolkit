@@ -191,7 +191,10 @@ class ValidationTests(unittest.TestCase):
                 ):
                     terminal = io.StringIO()
                     terminal.isatty = lambda: True
-                    with contextlib.redirect_stderr(terminal) as stderr:
+                    with (
+                        mock.patch.dict(os.environ, {"TERM": "xterm"}),
+                        contextlib.redirect_stderr(terminal) as stderr,
+                    ):
                         OPERATIONS.ffmpeg_run(
                             ["-i", "input.mp4", "output.mp4"],
                             label="Encoding",
@@ -549,6 +552,7 @@ class ValidationTests(unittest.TestCase):
                 mock.patch.object(OPERATIONS, "copy_metadata_with_exiftool"),
                 mock.patch.object(OPERATIONS, "apply_overrides"),
                 mock.patch.object(OPERATIONS, "verify_files"),
+                contextlib.redirect_stdout(io.StringIO()) as stdout,
             ):
                 with self.assertRaisesRegex(
                     CORE.MediaError, "HEVC output is not smaller; refusing to publish"
@@ -562,6 +566,7 @@ class ValidationTests(unittest.TestCase):
                     )
             self.assertEqual(output.read_bytes(), b"existing")
             self.assertEqual(list(directory.glob(".output.media-*")), [])
+            self.assertNotIn("Output:", stdout.getvalue())
 
     def test_stream_verification_detects_loss_and_timing_changes(self) -> None:
         source = {
