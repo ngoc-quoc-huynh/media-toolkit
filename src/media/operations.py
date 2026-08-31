@@ -66,14 +66,17 @@ from .video import (
 )
 
 FILENAME_TIMESTAMP = re.compile(r"(\d{8})_(\d{6})")
+WEBP_EXTENSION = ".webp"
+WEBP_MIME_TYPE = "image/webp"
+ERROR_LIST_SEPARATOR = "\n  - "
 IMAGE_FORMATS = {
     ("JPEG", "image/jpeg"): (".jpg", ".jpeg"),
     ("PNG", "image/png"): (".png",),
     ("APNG", "image/apng"): (".png",),
-    ("WEBP", "image/webp"): (".webp",),
-    ("WEBP (lossless)", "image/webp"): (".webp",),
-    ("Extended WEBP", "image/webp"): (".webp",),
-    ("Extended WEBP (lossless)", "image/webp"): (".webp",),
+    ("WEBP", WEBP_MIME_TYPE): (WEBP_EXTENSION,),
+    ("WEBP (lossless)", WEBP_MIME_TYPE): (WEBP_EXTENSION,),
+    ("Extended WEBP", WEBP_MIME_TYPE): (WEBP_EXTENSION,),
+    ("Extended WEBP (lossless)", WEBP_MIME_TYPE): (WEBP_EXTENSION,),
     ("HEIC", "image/heic"): (".heic",),
 }
 
@@ -567,7 +570,9 @@ def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
         apply_overrides(temporary, overrides, direct_edit=False)
         errors = compare_metadata(path, temporary, overrides, mode="edit")
         if errors:
-            raise MediaError("Metadata edit verification failed:\n  - " + "\n  - ".join(errors))
+            raise MediaError(
+                "Metadata edit verification failed:\n  - " + ERROR_LIST_SEPARATOR.join(errors)
+            )
         if overrides.rotation is not None:
             # ExifTool's -P preserves only whole seconds on some platforms.
             shutil.copystat(path, temporary)
@@ -614,7 +619,7 @@ def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
         if rollback_errors:
             raise MediaError(
                 f"Edit publication failed: {error}\nRollback also failed:\n  - "
-                + "\n  - ".join(rollback_errors)
+                + ERROR_LIST_SEPARATOR.join(rollback_errors)
             ) from error
         if isinstance(error, MediaError):
             raise
@@ -942,7 +947,7 @@ def publish_extension_fixes(fixes: Sequence[ExtensionFix]) -> None:
         if rollback_errors:
             raise MediaError(
                 f"Extension fix failed: {error}\nRollback incomplete; retained paths:\n  - "
-                + "\n  - ".join(rollback_errors)
+                + ERROR_LIST_SEPARATOR.join(rollback_errors)
             ) from error
         if not isinstance(error, Exception):
             raise
