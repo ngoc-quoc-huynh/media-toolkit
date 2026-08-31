@@ -19,7 +19,7 @@ class MediaError(RuntimeError):
 
 
 def run(
-    command: Sequence[str], *, capture: bool = True, check: bool = True
+    command: Sequence[str], *, capture: bool = True, check: bool = True, cwd: Path | None = None
 ) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
@@ -28,6 +28,7 @@ def run(
             text=True,
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None,
+            cwd=cwd,
         )
     except OSError as error:
         raise MediaError(f"Could not run {command[0]}: {error}") from error
