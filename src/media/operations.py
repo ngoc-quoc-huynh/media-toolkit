@@ -410,7 +410,7 @@ def ffmpeg_transform(
         source_stream = video_stream(source_probe)
         assert source_stream is not None
         expected_dimensions = expected_hevc_dimensions(source_stream, max_long_edge)
-        assert_hevc_supported(source_probe, max_long_edge=max_long_edge)
+        assert_hevc_supported(source_probe, max_long_edge=max_long_edge, source=source)
         arguments = hevc_arguments(
             source,
             temporary,

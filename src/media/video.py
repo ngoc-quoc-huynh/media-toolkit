@@ -159,6 +159,7 @@ MAX_HEVC_REORDERED_FRAMES = 16
 class FrameTiming:
     timestamp: float
     duration: float
+    interlaced: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -343,7 +344,7 @@ def probe(path: Path) -> dict[str, Any]:
 
 
 def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
-    output = run(
+    result = run(
         [
             require_tool("ffprobe"),
             "-v",
@@ -352,14 +353,18 @@ def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
             "v:0",
             "-show_frames",
             "-show_entries",
-            "frame=best_effort_timestamp_time,duration_time",
+            "frame=best_effort_timestamp_time,duration_time,interlaced_frame:frame_side_data=",
             "-of",
             "json",
             str(path),
         ]
-    ).stdout
+    )
+    if result.stderr.strip():
+        raise MediaError(
+            f"Could not reliably decode video frames for {path}: {result.stderr.strip()}"
+        )
     try:
-        data = json.loads(output)
+        data = json.loads(result.stdout)
     except json.JSONDecodeError as error:
         raise MediaError(
             f"ffprobe returned invalid frame timing JSON for {path}: {error}"
@@ -379,8 +384,56 @@ def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
             raise MediaError(f"Malformed video frame timing at frame {position}: {path}")
         if timings and timestamp <= timings[-1].timestamp:
             raise MediaError(f"Non-increasing video timestamp at frame {position}: {path}")
-        timings.append(FrameTiming(timestamp, duration))
+        interlaced = frame.get("interlaced_frame")
+        timings.append(
+            FrameTiming(
+                timestamp,
+                duration,
+                bool(interlaced) if type(interlaced) is int and interlaced in (0, 1) else None,
+            )
+        )
     return tuple(timings)
+
+
+def progressive_hevc_stream(
+    stream: dict[str, Any], frames: Sequence[FrameTiming] | None = None
+) -> dict[str, Any]:
+    field_order = stream.get("field_order")
+    if field_order == "progressive":
+        return stream
+    if field_order not in (None, "unknown") or frames is None:
+        raise MediaError(
+            "The HEVC preset refuses interlaced or unknown field order: "
+            f"{field_order or 'unknown'}."
+        )
+    if not frames:
+        raise MediaError("Could not verify progressive field order: no decoded video frames.")
+    if stream.get("nb_frames") is not None and frame_count(stream["nb_frames"]) != len(frames):
+        raise MediaError("Could not verify progressive field order: decoded frame count differs.")
+    for position, frame in enumerate(frames):
+        if frame.interlaced is not False:
+            raise MediaError(
+                "Could not verify progressive field order: "
+                f"frame {position} is interlaced or has unknown interlace flags."
+            )
+    return {**stream, "field_order": "progressive"}
+
+
+def hevc_frame_probe(
+    path: Path, data: dict[str, Any]
+) -> tuple[dict[str, Any], tuple[FrameTiming, ...]]:
+    if len(video_streams(data)) != 1:
+        return data, ()
+    frames = video_frame_timings(path)
+    return {
+        **data,
+        "streams": [
+            progressive_hevc_stream(stream, frames)
+            if stream.get("codec_type") == "video"
+            else stream
+            for stream in data.get("streams", [])
+        ],
+    }, frames
 
 
 def video_packet_timing(path: Path) -> VideoPacketTiming:
@@ -1572,6 +1625,8 @@ def _compare_hevc_timing_metadata(
     target: Path,
     source_probe: dict[str, Any],
     target_probe: dict[str, Any],
+    source_frame_timings: Sequence[FrameTiming],
+    target_frame_timings: Sequence[FrameTiming],
 ) -> tuple[list[str], float | None, HevcDurationProof | None]:
     errors: list[str] = []
     allowed_hevc_duration_delta: float | None = None
@@ -1583,8 +1638,6 @@ def _compare_hevc_timing_metadata(
 
     source_video = source_videos[0]
     target_video = target_videos[0]
-    source_frame_timings = video_frame_timings(source)
-    target_frame_timings = video_frame_timings(target)
     fallback_endpoint_delta = (
         matching_hevc_duration_delta(
             source_probe,
@@ -1681,8 +1734,12 @@ def _compare_video_probe_metadata(
     hevc_duration_proof: HevcDurationProof | None = None
     remux_packet_proof: Sequence[PacketDigest | None] | None = None
     if mode == "hevc":
+        source_probe, source_frames = hevc_frame_probe(source, source_probe)
+        target_probe, target_frames = hevc_frame_probe(target, target_probe)
         timing_errors, allowed_hevc_duration_delta, hevc_duration_proof = (
-            _compare_hevc_timing_metadata(source, target, source_probe, target_probe)
+            _compare_hevc_timing_metadata(
+                source, target, source_probe, target_probe, source_frames, target_frames
+            )
         )
         errors.extend(timing_errors)
     if mode == "remux":
@@ -1866,7 +1923,9 @@ def verify_files(
     status("Verification: OK", "success")
 
 
-def assert_hevc_supported(data: dict[str, Any], *, max_long_edge: int | None = None) -> None:
+def assert_hevc_supported(
+    data: dict[str, Any], *, max_long_edge: int | None = None, source: Path | None = None
+) -> None:
     streams = video_streams(data)
     if not streams:
         raise MediaError("HEVC conversion requires a video stream.")
@@ -1878,11 +1937,6 @@ def assert_hevc_supported(data: dict[str, Any], *, max_long_edge: int | None = N
         raise MediaError(
             "Input already uses HEVC; use `-r 1080p` only to downscale a larger "
             "video, or use `media remux INPUT OUTPUT`."
-        )
-    if stream.get("field_order") != "progressive":
-        raise MediaError(
-            "The HEVC preset refuses interlaced or unknown field order: "
-            f"{stream.get('field_order', 'unknown')}."
         )
     side_types = {
         str(item.get("side_data_type", "")).lower() for item in stream.get("side_data_list", [])
@@ -1900,6 +1954,11 @@ def assert_hevc_supported(data: dict[str, Any], *, max_long_edge: int | None = N
             f"The HEVC preset refuses source pixel format {pixel_format or 'unknown'}; "
             "conversion to 4:2:0 10-bit could discard chroma or bit-depth information."
         )
+    frames = None
+    if stream.get("field_order") in (None, "unknown") and source is not None:
+        stage("Checking decoded video field order...")
+        frames = video_frame_timings(source)
+    progressive_hevc_stream(stream, frames)
 
 
 def expected_hevc_dimensions(
