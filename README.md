@@ -23,7 +23,8 @@ pipx install . --force
 | Show version              | `media --version`                                                      |
 | Inspect a file            | `media FILE` or `media inspect FILE [--all] [--validate]`              |
 | Show GPS                  | `media gps FILE`                                                       |
-| Validate GPS and filename | `media validate [FILE_OR_DIRECTORY]`                                   |
+| Validate archive files    | `media validate [FILE_OR_DIRECTORY]`                                   |
+| Fix image extensions      | `media fix [FILE_OR_DIRECTORY] [--dry-run]`                             |
 | Edit metadata             | `media [FILE] [-g LAT,LON] [-d DATE] [-t TAG]... [-m append\|replace]` |
 | Copy metadata             | `media -c SOURCE TARGET` or `media metadatacopy SOURCE TARGET`         |
 | Remux without re-encoding | `media remux INPUT OUTPUT [-r\|--rotate 0\|-90\|90\|180] [--force]`  |
@@ -47,6 +48,8 @@ media -g "51.036703,12.109936" -t context/friends
 media -c source.mp4 target.mp4
 media validate
 media validate VID_20260509_215218.mp4
+media fix --dry-run
+media fix locket.jpg
 media remux input.mp4 output.mp4
 media remux input.mp4 output.mp4 -r -90
 media remux input.mp4 output.mp4 -r 0
@@ -59,7 +62,13 @@ batch is published successfully. Dates without a time are stored at noon. Explic
 
 `media validate` checks supported files directly in the current directory, or only the supplied file. Each file must
 contain GPS coordinates and a valid `YYYYMMDD_HHMMSS` timestamp somewhere in its name; arbitrary prefixes and suffixes
-are allowed. Videos must also use faststart. The final summary lists the scan count and every failed file.
+are allowed. Image extensions must match the detected format; `.jpg` and `.jpeg` are both valid for JPEG. Videos must
+also use faststart. The final summary lists the scan count and every failed file.
+
+`media fix` corrects extensions of supported images only, without changing file contents or embedded metadata. It
+does not fix GPS, dates, or videos. Directory scans are nonrecursive and skip symlinks; explicit symlink targets,
+unknown formats, and destination collisions are refused. All renames are preflighted; failures roll back earlier
+renames. Renaming requires hard-link support; an abrupt interruption may leave both names for the same file.
 
 ## Safety and preservation
 

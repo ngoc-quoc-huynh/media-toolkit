@@ -13,6 +13,7 @@ from .metadata import Overrides
 from .mp4 import REMUX_ROTATIONS
 from .operations import (
     edit_file,
+    fix_extensions,
     inspect_file,
     metadata_copy,
     show_gps,
@@ -62,13 +63,30 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--validate", action="store_true")
     item = commands.add_parser("gps")
     item.add_argument("file")
-    item = commands.add_parser("validate", help="check GPS and filename timestamps")
+    item = commands.add_parser(
+        "validate", help="check GPS, filename timestamps, image extensions, and faststart"
+    )
     item.add_argument(
         "path",
         nargs="?",
         default=".",
         metavar="FILE_OR_DIRECTORY",
         help="supported file or directory (default: current directory)",
+    )
+    item = commands.add_parser(
+        "fix",
+        help="correct image extensions without changing file contents",
+        description="Rename mismatched image extensions only; leave file contents, GPS, dates, and videos unchanged.",
+    )
+    item.add_argument(
+        "path",
+        nargs="?",
+        default=".",
+        metavar="FILE_OR_DIRECTORY",
+        help="supported image or directory (default: current directory; nonrecursive)",
+    )
+    item.add_argument(
+        "--dry-run", action="store_true", help="preview renames without changing files"
     )
     item = commands.add_parser("edit")
     item.add_argument("file")
@@ -146,6 +164,7 @@ COMMAND_NAMES = frozenset(
         "inspect",
         "gps",
         "validate",
+        "fix",
         "edit",
         "gpsset",
         "dateset",
@@ -167,6 +186,8 @@ def command_main(argv: Sequence[str]) -> int:
         show_gps(args.file)
     elif args.command == "validate":
         return validate_archive(args.path)
+    elif args.command == "fix":
+        fix_extensions(args.path, dry_run=args.dry_run)
     elif args.command == "edit":
         edit_file(args.file, overrides_from_args(args))
     elif args.command == "gpsset":

@@ -21,6 +21,7 @@ def build_parser() -> argparse.ArgumentParser:
   media inspect FILE [--all] [--validate]
   media gps FILE
   media validate [FILE_OR_DIRECTORY]
+  media fix [FILE_OR_DIRECTORY] [--dry-run]
   media edit FILE [metadata options]
   media metadatacopy SOURCE TARGET
   media remux INPUT OUTPUT [options]
