@@ -568,6 +568,9 @@ def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
         errors = compare_metadata(path, temporary, overrides, mode="edit")
         if errors:
             raise MediaError("Metadata edit verification failed:\n  - " + "\n  - ".join(errors))
+        if overrides.rotation is not None:
+            # ExifTool's -P preserves only whole seconds on some platforms.
+            shutil.copystat(path, temporary)
         return PreparedEdit(path, temporary, identity)
     except BaseException:
         temporary.unlink(missing_ok=True)

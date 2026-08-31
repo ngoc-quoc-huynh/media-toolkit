@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import __version__
 from .console import OUTPUT_HELP
-from .metadata import Overrides
+from .metadata import IMAGE_ROTATIONS, Overrides
 from .operations import edit_directory, edit_file, inspect_file, metadata_copy
 
 
@@ -35,6 +35,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("file", nargs="?")
     parser.add_argument("-g", "--gps")
     parser.add_argument(
+        "-r",
+        "--rotate",
+        type=int,
+        choices=IMAGE_ROTATIONS,
+        metavar="DEGREES",
+        help="set absolute image display rotation without re-encoding; requires FILE",
+    )
+    parser.add_argument(
         "-d",
         "--date",
         metavar="DATE",
@@ -47,7 +55,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _editing_requested(args: argparse.Namespace) -> bool:
-    return args.gps is not None or args.date is not None or bool(args.tag)
+    return (
+        args.gps is not None or args.date is not None or bool(args.tag) or args.rotate is not None
+    )
 
 
 def _validate_args(
@@ -56,6 +66,8 @@ def _validate_args(
     *,
     editing: bool,
 ) -> None:
+    if args.rotate is not None and args.file is None:
+        parser.error("--rotate requires an image FILE")
     if args.tag_mode and not args.tag:
         parser.error("--tag-mode requires at least one --tag")
     if args.copy_meta is not None and args.file is not None:
@@ -73,6 +85,7 @@ def _overrides(args: argparse.Namespace) -> Overrides:
         date=args.date,
         tagsreplace=args.tag if replacing_tags else [],
         tagadd=[] if replacing_tags else args.tag,
+        rotation=args.rotate,
     )
 
 
