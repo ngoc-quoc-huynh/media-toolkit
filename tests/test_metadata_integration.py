@@ -1,0 +1,330 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import media.metadata as METADATA
+import media.operations as OPERATIONS
+import media.short as SHORT
+import media.video as VIDEO
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is unavailable")
+class MetadataIntegrationTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_image_edit_and_metadata_copy_restore_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.jpg"
+            output = Path(temporary) / "output.jpg"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=red:size=32x24",
+                    "-frames:v",
+                    "1",
+                    "-q:v",
+                    "2",
+                    str(source),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=blue:size=16x12",
+                    "-frames:v",
+                    "1",
+                    "-q:v",
+                    "2",
+                    str(output),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                ["exiftool", "-overwrite_original", "-XMP-tiff:Make=Stale Camera", str(output)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            overrides = METADATA.Overrides(
+                gps="51.036703,12.109936",
+                date="2026-08-19 14:05",
+                tagadd=["activities/bouldering", "events/test"],
+            )
+            OPERATIONS.edit_file(source, overrides)
+            OPERATIONS.metadata_copy(source, output)
+            VIDEO.verify_files(source, output, mode="copy")
+            metadata = METADATA.exif_json(output)
+            self.assertEqual(METADATA.current_tags(metadata), overrides.tagadd)
+            self.assertEqual(METADATA.gps_value(metadata), (51.036703, 12.109936))
+            self.assertTrue(
+                METADATA.capture_date(metadata, "image").startswith("2026:08:19 14:05:00")
+            )
+            self.assertEqual(
+                METADATA.camera_values(metadata), METADATA.camera_values(METADATA.exif_json(source))
+            )
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_directory_tag_replacement_removes_old_tags_and_is_repeatable(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            files = [directory / name for name in ("first.jpg", "second.png", "third.mp4")]
+            for path in files:
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-nostdin",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "color=red:size=32x24",
+                        "-frames:v",
+                        "1",
+                        str(path),
+                    ],
+                    check=True,
+                )
+                subprocess.run(
+                    [
+                        "exiftool",
+                        "-overwrite_original",
+                        "-XMP-digiKam:TagsList=events/wedding",
+                        "-XMP-digiKam:TagsList=motifs/portrait",
+                        str(path),
+                    ],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                )
+            for tags, expected in (
+                (["events/wedding"], ["events/wedding"]),
+                (
+                    [" events/reception ", "context/friends", "events/reception"],
+                    ["events/reception", "context/friends"],
+                ),
+            ):
+                for attempt in range(2):
+                    with self.subTest(tags=tags, attempt=attempt):
+                        arguments = ["-m", "replace"]
+                        for tag in tags:
+                            arguments.extend(["-t", tag])
+                        with (
+                            mock.patch.object(SHORT.Path, "cwd", return_value=directory),
+                            contextlib.redirect_stdout(io.StringIO()),
+                            contextlib.redirect_stderr(io.StringIO()),
+                        ):
+                            SHORT.main(arguments)
+                        for path in files:
+                            self.assertEqual(
+                                METADATA.current_tags(METADATA.exif_json(path)), expected
+                            )
+                        self.assertEqual(set(directory.iterdir()), set(files))
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_video_edit_accepts_an_explicit_capture_time(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            video = Path(temporary) / "source.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=1",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(video),
+                ],
+                check=True,
+            )
+            capture_time = "2026-08-19 14:05"
+            OPERATIONS.edit_file(video, METADATA.Overrides(date=capture_time))
+            self.assertTrue(
+                METADATA.is_expected_capture_date(
+                    METADATA.capture_date(METADATA.exif_json(video), "video"),
+                    capture_time,
+                    "video",
+                )
+            )
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_xmp_only_image_edit_preserves_representations(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            image = Path(temporary) / "source.jpg"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=red:size=32x24",
+                    "-frames:v",
+                    "1",
+                    "-q:v",
+                    "2",
+                    str(image),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "exiftool",
+                    "-overwrite_original",
+                    "-n",
+                    "-XMP-exif:GPSLatitude=1.5",
+                    "-XMP-exif:GPSLongitude=2.25",
+                    "-XMP-exif:DateTimeOriginal=2026:08:18 10:00:00",
+                    "-XMP-xmp:CreateDate=2026:08:18 10:00:00",
+                    "-XMP-photoshop:DateCreated=2026:08:18 10:00:00",
+                    str(image),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            OPERATIONS.edit_file(
+                image,
+                METADATA.Overrides(gps="51.5,-12.25", date="2026-08-20"),
+            )
+            metadata = METADATA.exif_json(image)
+            self.assertEqual(METADATA.gps_representations(metadata, "image"), {"XMP-exif"})
+            self.assertEqual(METADATA.gps_value(metadata), (51.5, -12.25))
+            self.assertEqual(
+                set(METADATA.image_date_values(metadata)),
+                {
+                    "XMP-exif:DateTimeOriginal",
+                    "XMP-xmp:CreateDate",
+                    "XMP-photoshop:DateCreated",
+                },
+            )
+            self.assertTrue(
+                all(
+                    value.startswith("2026:08:20 12:00:00")
+                    for value in METADATA.image_date_values(metadata).values()
+                )
+            )
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_metadata_copy_removes_target_only_image_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.jpg"
+            target = Path(temporary) / "target.jpg"
+            for color, path in (("red", source), ("blue", target)):
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-nostdin",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        f"color={color}:size=32x24",
+                        "-frames:v",
+                        "1",
+                        "-q:v",
+                        "2",
+                        str(path),
+                    ],
+                    check=True,
+                )
+            subprocess.run(
+                [
+                    "exiftool",
+                    "-overwrite_original",
+                    "-XMP-tiff:Make=Stale Camera",
+                    "-XMP-exif:DateTimeOriginal=2020:01:01 01:02:03",
+                    str(target),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            OPERATIONS.metadata_copy(source, target)
+            metadata = METADATA.exif_json(target)
+            self.assertEqual(METADATA.camera_values(metadata), {})
+            self.assertEqual(METADATA.date_values(metadata, "image"), {})
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_metadata_copy_replaces_target_only_video_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            target = Path(temporary) / "target.mp4"
+            for path in (source, target):
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-nostdin",
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        "testsrc2=size=64x48:rate=1",
+                        "-t",
+                        "1",
+                        "-c:v",
+                        "libx264",
+                        "-pix_fmt",
+                        "yuv420p",
+                        str(path),
+                    ],
+                    check=True,
+                )
+            subprocess.run(
+                [
+                    "exiftool",
+                    "-overwrite_original",
+                    "-api",
+                    "QuickTimeUTC=1",
+                    "-QuickTime:CreateDate=2020:01:01 01:02:03Z",
+                    "-Keys:Make=Stale Camera",
+                    str(target),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            OPERATIONS.metadata_copy(source, target)
+            source_metadata = METADATA.exif_json(source)
+            target_metadata = METADATA.exif_json(target)
+            self.assertEqual(
+                METADATA.date_values(target_metadata, "video"),
+                METADATA.date_values(source_metadata, "video"),
+            )
+            self.assertEqual(
+                METADATA.camera_values(target_metadata),
+                METADATA.camera_values(source_metadata),
+            )
