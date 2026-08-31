@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import shutil
 import struct
@@ -76,6 +77,14 @@ class PngChunkTests(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(core.MediaError):
                 self.path.write_bytes(data)
                 metadata.png_preservation_hash(self.path)
+
+    def test_large_chunks_are_hashed_completely(self) -> None:
+        original = png([(b"PLTE", PALETTE)])
+        data = original[:-12] + chunk(b"vpAg", b"x" * (1024 * 1024 + 1)) + original[-12:]
+        self.path.write_bytes(data)
+        self.assertEqual(
+            metadata.png_preservation_hash(self.path), hashlib.sha256(data[8:]).hexdigest()
+        )
 
     def test_animation_chunks_are_refused_even_with_png_mime(self) -> None:
         for kind in (b"acTL", b"fcTL", b"fdAT"):

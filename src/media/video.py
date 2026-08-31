@@ -344,6 +344,21 @@ def probe(path: Path) -> dict[str, Any]:
         raise MediaError(f"ffprobe returned invalid JSON for {path}: {error}") from error
 
 
+def _parse_video_frame_timing(frame: Any, position: int, path: Path) -> FrameTiming:
+    if not isinstance(frame, dict):
+        raise MediaError(f"Malformed video frame {position}: {path}")
+    timestamp = numeric_time(frame.get("best_effort_timestamp_time"))
+    duration = numeric_time(frame.get("duration_time"))
+    if timestamp is None or duration is None or duration <= 0:
+        raise MediaError(f"Malformed video frame timing at frame {position}: {path}")
+    interlaced = frame.get("interlaced_frame")
+    return FrameTiming(
+        timestamp,
+        duration,
+        bool(interlaced) if type(interlaced) is int and interlaced in (0, 1) else None,
+    )
+
+
 def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
     result = run(
         [
@@ -377,22 +392,10 @@ def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
         raise MediaError(f"Could not verify video frame timing: {path}")
     timings: list[FrameTiming] = []
     for position, frame in enumerate(frames):
-        if not isinstance(frame, dict):
-            raise MediaError(f"Malformed video frame {position}: {path}")
-        timestamp = numeric_time(frame.get("best_effort_timestamp_time"))
-        duration = numeric_time(frame.get("duration_time"))
-        if timestamp is None or duration is None or duration <= 0:
-            raise MediaError(f"Malformed video frame timing at frame {position}: {path}")
-        if timings and timestamp <= timings[-1].timestamp:
+        timing = _parse_video_frame_timing(frame, position, path)
+        if timings and timing.timestamp <= timings[-1].timestamp:
             raise MediaError(f"Non-increasing video timestamp at frame {position}: {path}")
-        interlaced = frame.get("interlaced_frame")
-        timings.append(
-            FrameTiming(
-                timestamp,
-                duration,
-                bool(interlaced) if type(interlaced) is int and interlaced in (0, 1) else None,
-            )
-        )
+        timings.append(timing)
     return tuple(timings)
 
 

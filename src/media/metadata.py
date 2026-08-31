@@ -13,7 +13,7 @@ import tempfile
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, BinaryIO, Iterable
 
 from .core import MediaError, media_kind, require_tool, run
 from .mp4 import Box, Mp4Layout, box_hash, direct_boxes, mp4_layout
@@ -26,6 +26,13 @@ XMP_GPS_LATITUDE_TAG = "XMP-exif:GPSLatitude"
 XMP_GPS_LONGITUDE_TAG = "XMP-exif:GPSLongitude"
 KEYS_GPS_COORDINATES_TAG = "Keys:GPSCoordinates"
 LOCATION_INFORMATION_TAG = "UserData:LocationInformation"
+IMAGE_MIME_TYPE_TAG = "File:Main:MIMEType"
+IMAGE_ORIENTATION_SUFFIX = ":Orientation"
+EXIF_IMAGE_ORIENTATION_TAG = "IFD0:Main:Orientation"
+XMP_IMAGE_ORIENTATION_TAG = "XMP-tiff:Main:Orientation"
+HEIC_ROTATION_TAG = "QuickTime:Main:Rotation"
+HEIC_MIME_TYPE = "image/heic"
+XMP_ALL_ARGUMENT = "-XMP:All"
 VIDEO_GPS_TAGS = (
     "ItemList:GPSCoordinates",
     KEYS_GPS_COORDINATES_TAG,
@@ -450,6 +457,28 @@ def apply_overrides(path: Path, overrides: Overrides, *, direct_edit: bool) -> N
     run(command)
 
 
+def _hash_png_chunk(stream: BinaryIO, header: bytes, size: int, digest: Any) -> tuple[int, bytes]:
+    if len(header) != 8:
+        raise MediaError("Truncated PNG chunk header.")
+    length, kind = int.from_bytes(header[:4], "big"), header[4:]
+    if kind in {b"acTL", b"fcTL", b"fdAT"}:
+        raise MediaError("APNG rotation is not supported; animation preservation is unverified.")
+    remaining = length + 4  # payload and CRC
+    if remaining > size - stream.tell():
+        raise MediaError("Truncated PNG chunk.")
+    if kind in {b"eXIf", b"iTXt", b"tEXt", b"zTXt"}:
+        stream.seek(remaining, os.SEEK_CUR)
+    else:
+        digest.update(header)
+        while remaining:
+            data = stream.read(min(remaining, 1024 * 1024))
+            if not data:
+                raise MediaError("Truncated PNG chunk.")
+            digest.update(data)
+            remaining -= len(data)
+    return length, kind
+
+
 def png_preservation_hash(path: Path) -> str:
     """Hash PNG chunks other than editable EXIF/text; refuse animation chunks."""
     digest = hashlib.sha256()
@@ -458,26 +487,7 @@ def png_preservation_hash(path: Path) -> str:
         if stream.read(8) != b"\x89PNG\r\n\x1a\n":
             raise MediaError("Invalid PNG signature.")
         while header := stream.read(8):
-            if len(header) != 8:
-                raise MediaError("Truncated PNG chunk header.")
-            length, kind = int.from_bytes(header[:4], "big"), header[4:]
-            if kind in {b"acTL", b"fcTL", b"fdAT"}:
-                raise MediaError(
-                    "APNG rotation is not supported; animation preservation is unverified."
-                )
-            remaining = length + 4  # payload and CRC
-            if remaining > size - stream.tell():
-                raise MediaError("Truncated PNG chunk.")
-            if kind in {b"eXIf", b"iTXt", b"tEXt", b"zTXt"}:
-                stream.seek(remaining, os.SEEK_CUR)
-            else:
-                digest.update(header)
-                while remaining:
-                    data = stream.read(min(remaining, 1024 * 1024))
-                    if not data:
-                        raise MediaError("Truncated PNG chunk.")
-                    digest.update(data)
-                    remaining -= len(data)
+            length, kind = _hash_png_chunk(stream, header, size, digest)
             if kind == b"IEND":
                 if length or stream.tell() != size:
                     raise MediaError("Invalid PNG end chunk or trailing data.")
@@ -493,7 +503,7 @@ def image_rotation_metadata(path: Path) -> dict[str, Any]:
             "-api",
             "ImageHashType=SHA256",
             "-EXIF:All",
-            "-XMP:All",
+            XMP_ALL_ARGUMENT,
             "-IPTC:All",
             "-ICC_Profile",
             "-Orientation",
@@ -523,25 +533,16 @@ def image_rotation_metadata(path: Path) -> dict[str, Any]:
         # Family 4 counts repeated tag names even across different metadata groups.
         name = re.sub(r":Copy\d+(?=:)", "", key)
         if name in metadata and (
-            metadata[name] != value or name.endswith((":Orientation", ":Rotation"))
+            metadata[name] != value or name.endswith((IMAGE_ORIENTATION_SUFFIX, ":Rotation"))
         ):
             raise MediaError(f"Ambiguous image metadata: {name}")
         metadata[name] = value
-    if metadata.get("File:Main:MIMEType") in {"image/png", "image/apng"}:
+    if metadata.get(IMAGE_MIME_TYPE_TAG) in {"image/png", "image/apng"}:
         metadata["PNG:Main:PreservationHash"] = png_preservation_hash(path)
     return metadata
 
 
-def validate_image_rotation_metadata(metadata: dict[str, Any]) -> None:
-    if metadata.get("File:Main:MIMEType") == "image/apng":
-        raise MediaError("APNG rotation is not supported; animation preservation is unverified.")
-    if metadata.get("File:Main:MIMEType") not in {
-        "image/jpeg",
-        "image/png",
-        "image/webp",
-        "image/heic",
-    }:
-        raise MediaError("Rotation requires a supported image format.")
+def _validate_image_dimensions(metadata: dict[str, Any]) -> None:
     for name in ("ImageWidth", "ImageHeight"):
         values = [
             value
@@ -550,24 +551,27 @@ def validate_image_rotation_metadata(metadata: dict[str, Any]) -> None:
         ]
         if not values or any(type(value) is not int or value <= 0 for value in values):
             raise MediaError("Could not verify stored image dimensions.")
+
+
+def _validate_image_orientation_values(metadata: dict[str, Any]) -> None:
     for key, value in metadata.items():
         if key.endswith((":Warning", ":Error", ":Mirroring")):
             raise MediaError(f"Cannot safely rotate image: {key}={value}")
-        if key.endswith(":Orientation") and (
+        if key.endswith(IMAGE_ORIENTATION_SUFFIX) and (
             type(value) is not int or value not in IMAGE_ROTATIONS.values()
         ):
             raise MediaError("Mirrored or malformed image orientation is not supported.")
-    digest = metadata.get("File:Main:ImageDataHash")
-    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-        raise MediaError("Could not verify the encoded image data hash.")
+
+
+def _validate_image_rotation_consistency(metadata: dict[str, Any]) -> None:
     orientations = [
         metadata[key]
-        for key in ("IFD0:Main:Orientation", "XMP-tiff:Main:Orientation")
+        for key in (EXIF_IMAGE_ORIENTATION_TAG, XMP_IMAGE_ORIENTATION_TAG)
         if key in metadata
     ]
     rotations = {key: value for key, value in metadata.items() if key.endswith(":Rotation")}
-    if metadata.get("File:Main:MIMEType") == "image/heic":
-        value = rotations.get("QuickTime:Main:Rotation")
+    if metadata.get(IMAGE_MIME_TYPE_TAG) == HEIC_MIME_TYPE:
+        value = rotations.get(HEIC_ROTATION_TAG)
         if len(rotations) != 1 or type(value) is not int or value not in range(4):
             raise MediaError("HEIC rotation requires one existing primary image Rotation tag.")
         orientations.append((1, 8, 3, 6)[value])
@@ -575,9 +579,27 @@ def validate_image_rotation_metadata(metadata: dict[str, Any]) -> None:
         raise MediaError("Unexpected image rotation metadata.")
     if len(set(orientations)) > 1:
         raise MediaError("Conflicting image orientation metadata.")
-    allowed = {"IFD0:Main:Orientation", "IFD1:Main:Orientation", "XMP-tiff:Main:Orientation"}
-    if any(key.endswith(":Orientation") and key not in allowed for key in metadata):
+    allowed = {EXIF_IMAGE_ORIENTATION_TAG, "IFD1:Main:Orientation", XMP_IMAGE_ORIENTATION_TAG}
+    if any(key.endswith(IMAGE_ORIENTATION_SUFFIX) and key not in allowed for key in metadata):
         raise MediaError("Ambiguous image orientation metadata.")
+
+
+def validate_image_rotation_metadata(metadata: dict[str, Any]) -> None:
+    if metadata.get(IMAGE_MIME_TYPE_TAG) == "image/apng":
+        raise MediaError("APNG rotation is not supported; animation preservation is unverified.")
+    if metadata.get(IMAGE_MIME_TYPE_TAG) not in {
+        "image/jpeg",
+        "image/png",
+        "image/webp",
+        HEIC_MIME_TYPE,
+    }:
+        raise MediaError("Rotation requires a supported image format.")
+    _validate_image_dimensions(metadata)
+    _validate_image_orientation_values(metadata)
+    digest = metadata.get("File:Main:ImageDataHash")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise MediaError("Could not verify the encoded image data hash.")
+    _validate_image_rotation_consistency(metadata)
 
 
 def image_rotation_arguments(path: Path, rotation: int) -> list[str]:
@@ -586,9 +608,9 @@ def image_rotation_arguments(path: Path, rotation: int) -> list[str]:
     metadata = image_rotation_metadata(path)
     validate_image_rotation_metadata(metadata)
     arguments = [f"-IFD0:Orientation#={IMAGE_ROTATIONS[rotation]}"]
-    if "XMP-tiff:Main:Orientation" in metadata:
+    if XMP_IMAGE_ORIENTATION_TAG in metadata:
         arguments.append(f"-XMP-tiff:Orientation#={IMAGE_ROTATIONS[rotation]}")
-    if metadata.get("File:Main:MIMEType") == "image/heic":
+    if metadata.get(IMAGE_MIME_TYPE_TAG) == HEIC_MIME_TYPE:
         arguments.append(f"-QuickTime:Rotation#={(rotation // 90) % 4}")
     return arguments
 
@@ -599,16 +621,16 @@ def compare_image_rotation(
     before, after = image_rotation_metadata(source), image_rotation_metadata(target)
     validate_image_rotation_metadata(before)
     validate_image_rotation_metadata(after)
-    expected = {"IFD0:Main:Orientation": IMAGE_ROTATIONS[rotation]}
-    if "XMP-tiff:Main:Orientation" in before:
-        expected["XMP-tiff:Main:Orientation"] = IMAGE_ROTATIONS[rotation]
-    if before.get("File:Main:MIMEType") == "image/heic":
-        expected["QuickTime:Main:Rotation"] = (rotation // 90) % 4
+    expected = {EXIF_IMAGE_ORIENTATION_TAG: IMAGE_ROTATIONS[rotation]}
+    if XMP_IMAGE_ORIENTATION_TAG in before:
+        expected[XMP_IMAGE_ORIENTATION_TAG] = IMAGE_ROTATIONS[rotation]
+    if before.get(IMAGE_MIME_TYPE_TAG) == HEIC_MIME_TYPE:
+        expected[HEIC_ROTATION_TAG] = (rotation // 90) % 4
     errors = []
     for key, value in expected.items():
         if after.get(key) != value:
             errors.append(f"Image orientation differs: expected {key}={value}")
-    changed = {"IFD0:Main:Orientation", "XMP-tiff:Main:Orientation", "QuickTime:Main:Rotation"}
+    changed = {EXIF_IMAGE_ORIENTATION_TAG, XMP_IMAGE_ORIENTATION_TAG, HEIC_ROTATION_TAG}
     if overrides.gps is not None:
         changed.update(
             f"GPS:Main:{name}"
@@ -668,7 +690,7 @@ def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
         command.extend(
             [
                 "-EXIF:All",
-                "-XMP:All",
+                XMP_ALL_ARGUMENT,
                 "-IPTC:All",
                 "-ICC_Profile",
                 "--Orientation",
@@ -683,7 +705,7 @@ def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
     else:
         command.extend(
             [
-                "-XMP:All",
+                XMP_ALL_ARGUMENT,
                 "-QuickTime:CreateDate",
                 "-TrackCreateDate",
                 "-MediaCreateDate",
