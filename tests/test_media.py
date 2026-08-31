@@ -1798,6 +1798,27 @@ class ValidationTests(unittest.TestCase):
                 with self.assertRaisesRegex(CORE.MediaError, "Malformed video frame timing"):
                     VIDEO.video_frame_timings(Path("source.mp4"))
 
+    def test_video_frame_timings_rejects_non_objects_and_non_increasing_timestamps(self) -> None:
+        frame = {"best_effort_timestamp_time": "1", "duration_time": "1", "interlaced_frame": 0}
+        for frames, message in (
+            ([None], "Malformed video frame 0"),
+            ([frame, frame], "Non-increasing video timestamp at frame 1"),
+            (
+                [frame, {**frame, "best_effort_timestamp_time": "0"}],
+                "Non-increasing video timestamp at frame 1",
+            ),
+        ):
+            result = subprocess.CompletedProcess(
+                [], 0, stdout=json.dumps({"frames": frames}), stderr=""
+            )
+            with (
+                self.subTest(frames=frames),
+                mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
+                mock.patch.object(VIDEO, "run", return_value=result),
+                self.assertRaisesRegex(CORE.MediaError, message),
+            ):
+                VIDEO.video_frame_timings(Path("source.mp4"))
+
     def test_video_frame_interlace_flags_fail_closed(self) -> None:
         for value in (0, 1, None, "0", "unknown", False, True, 0.0, 2):
             with self.subTest(value=value):
