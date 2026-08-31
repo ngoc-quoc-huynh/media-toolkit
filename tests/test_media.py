@@ -375,6 +375,26 @@ class ValidationTests(unittest.TestCase):
                         }
                     )
 
+    def test_hevc_reencoding_error_precedes_field_order_validation(self) -> None:
+        for field_order in (None, "unknown", "tt", "bb", "tb", "bt"):
+            with self.subTest(field_order=field_order):
+                stream = {
+                    "codec_type": "video",
+                    "codec_name": "hevc",
+                    "pix_fmt": "yuv420p",
+                    "width": 3840,
+                    "height": 2160,
+                }
+                if field_order is not None:
+                    stream["field_order"] = field_order
+                data = {"streams": [stream]}
+                for max_long_edge in (None, 3840):
+                    with self.subTest(max_long_edge=max_long_edge):
+                        with self.assertRaisesRegex(CORE.MediaError, "already uses HEVC"):
+                            VIDEO.assert_hevc_supported(data, max_long_edge=max_long_edge)
+                with self.assertRaisesRegex(CORE.MediaError, "field order"):
+                    VIDEO.assert_hevc_supported(data, max_long_edge=1920)
+
     def test_hevc_rejects_interlaced_or_unknown_field_order(self) -> None:
         for field_order in (None, "unknown", "tt", "bb", "tb", "bt"):
             with self.subTest(field_order=field_order):
