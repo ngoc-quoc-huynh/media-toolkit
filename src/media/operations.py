@@ -129,11 +129,19 @@ def temporary_output(output: Path) -> Path:
 def publish(temporary: Path, target: OutputTarget) -> None:
     output = target.path
     if target.identity is None:
-        if os.path.lexists(output):
+        try:
+            os.link(temporary, output, follow_symlinks=False)
+        except FileExistsError as error:
             raise MediaError(
                 f"Output appeared before publication; refusing to replace it: {output}"
-            )
-    elif output.is_symlink() or not output.is_file() or file_identity(output) != target.identity:
+            ) from error
+        except OSError as error:
+            raise MediaError(
+                f"Could not publish new output; hard-link support is required: {output}: {error}"
+            ) from error
+        temporary.unlink()
+        return
+    if output.is_symlink() or not output.is_file() or file_identity(output) != target.identity:
         raise MediaError(f"Output changed before publication: {output}")
     os.replace(temporary, output)
 
@@ -287,10 +295,15 @@ def ffmpeg_run(
             interactive=show_progress,
             terminal_width=terminal_width,
         )
+        returncode = process.wait()
+    except BaseException:
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+        raise
     finally:
         process.stderr.close()
 
-    returncode = process.wait()
     final = f"{label} {'complete' if returncode == 0 else 'failed'}: elapsed {format_elapsed(time.monotonic() - started)}"
     prefix = "\x1b[2K\r" if show_progress else ""
     print(
