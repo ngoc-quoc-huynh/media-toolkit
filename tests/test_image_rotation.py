@@ -41,9 +41,6 @@ class ImageRotationTests(unittest.TestCase):
                 with mock.patch.object(short, "edit_file") as edit:
                     short.main(["image.jpg", "-r", str(angle)])
                 edit.assert_called_once_with("image.jpg", overrides)
-                with mock.patch.object(cli, "edit_file") as edit:
-                    cli.main(["edit", "image.jpg", "--rotate", str(angle)])
-                edit.assert_called_once_with("image.jpg", overrides)
         with contextlib.redirect_stderr(io.StringIO()):
             for args in (["--rotate", "90"], ["image.jpg", "-r", "45"]):
                 with self.assertRaises(SystemExit):
@@ -238,9 +235,7 @@ class ImageRotationIntegrationTests(unittest.TestCase):
                 if path.suffix == ".heic":
                     self.assertEqual(actual["QuickTime:Main:Rotation"], (angle // 90) % 4)
                 video.verify_files(original, path, expected_rotation=angle)
-        cli.main(
-            ["edit", str(path), "-r", "0", "--gps", "52,13", "--date", "2026-08-30", "-t", "new"]
-        )
+        cli.main([str(path), "-r", "0", "--gps", "52,13", "--date", "2026-08-30", "-t", "new"])
         self.assertFalse(list(self.directory.glob(".*.media-*")))
         self.assertFalse(list(self.directory.glob("*_original")))
         original.unlink()

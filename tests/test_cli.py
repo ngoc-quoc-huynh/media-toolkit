@@ -41,12 +41,80 @@ class ShortInterfaceTests(unittest.TestCase):
         )
 
     def test_tag_aliases_are_repeatable(self) -> None:
-        media_args = MEDIA.build_parser().parse_args(
-            ["edit", "image.jpg", "-t", "one", "--tags", "two"]
-        )
-        self.assertEqual(media_args.tagadd, ["one", "two"])
         short_args = SHORT.build_parser().parse_args(["image.jpg", "--tag", "one", "--tags", "two"])
         self.assertEqual(short_args.tag, ["one", "two"])
+
+    def test_all_edit_options_have_short_forms(self) -> None:
+        args = SHORT.build_parser().parse_args(
+            [
+                "image.jpg",
+                "-g",
+                "51.5,12.25",
+                "-d",
+                "2026-09-11",
+                "-x",
+                "old",
+                "-r",
+                "0",
+            ]
+        )
+        self.assertEqual(args.gps, "51.5,12.25")
+        self.assertEqual(args.date, "2026-09-11")
+        self.assertEqual(args.tagremove, ["old"])
+        self.assertEqual(args.rotate, 0)
+
+        edit_clear = SHORT.build_parser().parse_args(["image.jpg", "-C"])
+        self.assertTrue(edit_clear.tagsclear)
+        edit_replace = SHORT.build_parser().parse_args(["image.jpg", "-T", "one", "-T", "two"])
+        self.assertEqual(edit_replace.tagsreplace, ["one", "two"])
+
+        for command in ("remux", "hevc"):
+            parsed = MEDIA.build_parser().parse_args(
+                [command, "input.mp4", "output.mp4", "-g", "51.5,12.25", "-C"]
+            )
+            self.assertEqual(parsed.gps, "51.5,12.25")
+            self.assertTrue(parsed.tagsclear)
+
+    def test_short_tag_edit_aliases_dispatch(self) -> None:
+        cases = (
+            (["image.jpg", "-x", "one", "-x", "two"], {"tagremove": ["one", "two"]}),
+            (["image.jpg", "-T", "one", "-T", "two"], {"tagsreplace": ["one", "two"]}),
+            (["image.jpg", "-C"], {"tagsclear": True}),
+            (["image.jpg", "--tagsclear"], {"tagsclear": True}),
+        )
+        for arguments, values in cases:
+            with (
+                self.subTest(arguments=arguments),
+                mock.patch.object(SHORT, "edit_file") as edit_file,
+            ):
+                SHORT.main(arguments)
+            edit_file.assert_called_once_with("image.jpg", METADATA.Overrides(**values))
+
+    def test_conflicting_short_tag_replacement_inputs_are_rejected(self) -> None:
+        for arguments in (
+            ["image.jpg", "-t", "old", "-T", "new"],
+            ["image.jpg", "-m", "replace", "-t", "old", "-T", "new"],
+        ):
+            with (
+                self.subTest(arguments=arguments),
+                contextlib.redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit),
+            ):
+                SHORT.main(arguments)
+
+    def test_edit_subcommand_is_not_available(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            MEDIA.build_parser().parse_args(["edit", "image.jpg", "-C"])
+
+    def test_tagsclear_without_file_edits_current_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            with (
+                mock.patch.object(SHORT.Path, "cwd", return_value=directory),
+                mock.patch.object(SHORT, "edit_directory") as edit_directory,
+            ):
+                SHORT.main(["-C"])
+        edit_directory.assert_called_once_with(directory, METADATA.Overrides(tagsclear=True))
 
     def test_media_dispatches_script_style_arguments(self) -> None:
         with mock.patch.object(SHORT, "main") as short_main:

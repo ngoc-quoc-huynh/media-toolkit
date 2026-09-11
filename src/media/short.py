@@ -22,7 +22,7 @@ def build_parser() -> argparse.ArgumentParser:
   media gps FILE
   media validate [FILE_OR_DIRECTORY]
   media fix [FILE_OR_DIRECTORY] [--dry-run]
-  media edit FILE [metadata options]
+  media tagadd|tagremove FILE TAG...
   media metadatacopy SOURCE TARGET
   media remux INPUT OUTPUT [options]
   media hevc INPUT OUTPUT [options]
@@ -49,6 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="capture date/time (YYYY-MM-DD [HH:MM])",
     )
     parser.add_argument("-t", "--tag", "--tags", action="append", default=[])
+    parser.add_argument("-x", "--tagremove", action="append", default=[])
+    parser.add_argument("-T", "--tagsreplace", action="append", default=[])
+    parser.add_argument("-C", "--tagsclear", action="store_true", help="remove all digiKam tags")
     parser.add_argument("-m", "--tag-mode", choices=("append", "replace"))
     parser.add_argument("-c", "--copy-meta", nargs=2, metavar=("SOURCE", "TARGET"))
     return parser
@@ -56,7 +59,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _editing_requested(args: argparse.Namespace) -> bool:
     return (
-        args.gps is not None or args.date is not None or bool(args.tag) or args.rotate is not None
+        args.gps is not None
+        or args.date is not None
+        or bool(args.tag)
+        or bool(args.tagremove)
+        or bool(args.tagsreplace)
+        or args.tagsclear
+        or args.rotate is not None
     )
 
 
@@ -70,6 +79,8 @@ def _validate_args(
         parser.error("--rotate requires an image FILE")
     if args.tag_mode and not args.tag:
         parser.error("--tag-mode requires at least one --tag")
+    if args.tagsreplace and args.tag:
+        parser.error("--tagsreplace cannot be combined with --tag or --tag-mode")
     if args.copy_meta is not None and args.file is not None:
         parser.error("choose only one file or --copy-meta")
     if args.copy_meta is not None and editing:
@@ -83,8 +94,10 @@ def _overrides(args: argparse.Namespace) -> Overrides:
     return Overrides(
         gps=args.gps,
         date=args.date,
-        tagsreplace=args.tag if replacing_tags else [],
+        tagsreplace=args.tagsreplace or (args.tag if replacing_tags else []),
         tagadd=[] if replacing_tags else args.tag,
+        tagremove=args.tagremove,
+        tagsclear=args.tagsclear,
         rotation=args.rotate,
     )
 
