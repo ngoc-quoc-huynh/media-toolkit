@@ -90,6 +90,7 @@ class Overrides:
     tagadd: list[str] = field(default_factory=list)
     tagremove: list[str] = field(default_factory=list)
     tagsreplace: list[str] = field(default_factory=list)
+    tagsclear: bool = False
     rotation: int | None = None
 
     @property
@@ -100,6 +101,7 @@ class Overrides:
             or self.tagadd
             or self.tagremove
             or self.tagsreplace
+            or self.tagsclear
             or self.rotation is not None
         )
 
@@ -303,6 +305,8 @@ def validate_tags(values: Iterable[str]) -> list[str]:
 
 
 def apply_tag_changes(existing: list[str], overrides: Overrides) -> list[str]:
+    if overrides.tagsclear:
+        return []
     if overrides.tagsreplace:
         return validate_tags(overrides.tagsreplace)
     values = list(existing)
@@ -319,8 +323,10 @@ def validate_overrides(overrides: Overrides) -> None:
         type(overrides.rotation) is not int or overrides.rotation not in IMAGE_ROTATIONS
     ):
         raise MediaError("--rotate must be one of: 0, -90, 90, 180")
-    if overrides.tagsreplace and (overrides.tagadd or overrides.tagremove):
-        raise MediaError("--tagsreplace cannot be combined with --tagadd or --tagremove.")
+    if overrides.tagsreplace and (overrides.tagadd or overrides.tagremove or overrides.tagsclear):
+        raise MediaError("--tagsreplace cannot be combined with another tag operation.")
+    if overrides.tagsclear and (overrides.tagadd or overrides.tagremove):
+        raise MediaError("--tagsclear cannot be combined with --tagadd or --tagremove.")
     if overrides.gps is not None:
         parse_gps(overrides.gps)
     if overrides.date is not None:
@@ -427,6 +433,8 @@ def date_override_arguments(kind: str, metadata: dict[str, Any], value: str) -> 
 
 
 def tag_override_arguments(overrides: Overrides) -> list[str]:
+    if overrides.tagsclear:
+        return ["-XMP-digiKam:TagsList="]
     if overrides.tagsreplace:
         return [f"-XMP-digiKam:TagsList={tag}" for tag in validate_tags(overrides.tagsreplace)]
     arguments = [f"-XMP-digiKam:TagsList-={tag}" for tag in validate_tags(overrides.tagremove)]
@@ -643,7 +651,7 @@ def compare_image_rotation(
         changed.update(("XMP-exif:Main:GPSLatitude", "XMP-exif:Main:GPSLongitude"))
     if overrides.date is not None:
         changed.update(tag.replace(":", ":Main:") for tag in IMAGE_DATE_TAGS)
-    if overrides.tagadd or overrides.tagremove or overrides.tagsreplace:
+    if overrides.tagadd or overrides.tagremove or overrides.tagsreplace or overrides.tagsclear:
         changed.add("XMP-digiKam:Main:TagsList")
     # ExifTool relocates thumbnail bytes when adding or growing an EXIF directory.
     changed.update(("SourceFile", "IFD1:Main:ThumbnailOffset"))
@@ -876,6 +884,8 @@ def allowed_final_atom_changes(baseline: AtomBaseline, overrides: Overrides) -> 
             allowed.add("udta")
     if overrides.date is not None and baseline.has_keys_creation_date:
         allowed.add("meta")
+    if overrides.tagadd or overrides.tagremove or overrides.tagsreplace or overrides.tagsclear:
+        allowed.update(("meta", "udta"))
     return allowed
 
 
