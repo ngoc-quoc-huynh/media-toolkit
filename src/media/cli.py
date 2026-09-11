@@ -9,7 +9,7 @@ from typing import Sequence
 
 from .console import OUTPUT_HELP, status
 from .core import MediaError
-from .metadata import IMAGE_ROTATIONS, Overrides
+from .metadata import Overrides
 from .mp4 import REMUX_ROTATIONS
 from .operations import (
     edit_file,
@@ -24,8 +24,10 @@ from .video import HEVC_RESOLUTIONS, resolution_max_long_edge, verify_files
 
 
 def add_override_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--gps")
-    parser.add_argument("--date", metavar="DATE", help="capture date/time (YYYY-MM-DD [HH:MM])")
+    parser.add_argument("-g", "--gps")
+    parser.add_argument(
+        "-d", "--date", metavar="DATE", help="capture date/time (YYYY-MM-DD [HH:MM])"
+    )
     parser.add_argument(
         "-t",
         "--tag",
@@ -36,8 +38,9 @@ def add_override_arguments(parser: argparse.ArgumentParser) -> None:
         default=[],
         metavar="TAG",
     )
-    parser.add_argument("--tagremove", action="append", default=[], metavar="TAG")
-    parser.add_argument("--tagsreplace", action="append", default=[], metavar="TAG")
+    parser.add_argument("-x", "--tagremove", action="append", default=[], metavar="TAG")
+    parser.add_argument("-T", "--tagsreplace", action="append", default=[], metavar="TAG")
+    parser.add_argument("-C", "--tagsclear", action="store_true", help="remove all digiKam tags")
 
 
 def overrides_from_args(args: argparse.Namespace) -> Overrides:
@@ -47,6 +50,7 @@ def overrides_from_args(args: argparse.Namespace) -> Overrides:
         tagadd=list(getattr(args, "tagadd", [])),
         tagremove=list(getattr(args, "tagremove", [])),
         tagsreplace=list(getattr(args, "tagsreplace", [])),
+        tagsclear=bool(getattr(args, "tagsclear", False)),
         rotation=getattr(args, "image_rotation", None),
     )
 
@@ -88,18 +92,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     item.add_argument(
         "--dry-run", action="store_true", help="preview renames without changing files"
-    )
-    item = commands.add_parser("edit")
-    item.add_argument("file")
-    add_override_arguments(item)
-    item.add_argument(
-        "-r",
-        "--rotate",
-        dest="image_rotation",
-        type=int,
-        choices=IMAGE_ROTATIONS,
-        metavar="DEGREES",
-        help="set absolute image display rotation without re-encoding (positive is counter-clockwise)",
     )
     item = commands.add_parser("gpsset")
     item.add_argument("file")
@@ -175,7 +167,6 @@ COMMAND_NAMES = frozenset(
         "gps",
         "validate",
         "fix",
-        "edit",
         "gpsset",
         "dateset",
         "tagadd",
@@ -198,8 +189,6 @@ def command_main(argv: Sequence[str]) -> int:
         return validate_archive(args.path)
     elif args.command == "fix":
         fix_extensions(args.path, dry_run=args.dry_run)
-    elif args.command == "edit":
-        edit_file(args.file, overrides_from_args(args))
     elif args.command == "gpsset":
         edit_file(args.file, Overrides(gps=args.coordinates))
     elif args.command == "dateset":

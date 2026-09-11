@@ -83,9 +83,13 @@ class MetadataTests(unittest.TestCase):
 
     def test_tag_changes_are_ordered_and_deduplicated(self) -> None:
         overrides = METADATA.Overrides(tagremove=["a"], tagadd=["b", "c", "c"])
+        METADATA.validate_overrides(overrides)
         self.assertEqual(METADATA.apply_tag_changes(["a", "b"], overrides), ["b", "c"])
         replacement = METADATA.Overrides(tagsreplace=["x/y", "x/y", "z"])
         self.assertEqual(METADATA.apply_tag_changes(["old"], replacement), ["x/y", "z"])
+        self.assertEqual(
+            METADATA.apply_tag_changes(["a", "b"], METADATA.Overrides(tagsclear=True)), []
+        )
 
     def test_tag_replacement_arguments_use_list_assignment(self) -> None:
         overrides = METADATA.Overrides(tagsreplace=[" events/wedding ", "events/wedding", "x/y"])
@@ -93,6 +97,39 @@ class MetadataTests(unittest.TestCase):
             METADATA.tag_override_arguments(overrides),
             ["-XMP-digiKam:TagsList=events/wedding", "-XMP-digiKam:TagsList=x/y"],
         )
+        self.assertEqual(
+            METADATA.tag_override_arguments(METADATA.Overrides(tagsclear=True)),
+            ["-XMP-digiKam:TagsList="],
+        )
+
+    def test_exclusive_tag_operations_are_rejected(self) -> None:
+        for overrides in (
+            METADATA.Overrides(tagsreplace=["new"], tagadd=["add"]),
+            METADATA.Overrides(tagsreplace=["new"], tagremove=["old"]),
+            METADATA.Overrides(tagsreplace=["new"], tagsclear=True),
+            METADATA.Overrides(tagsclear=True, tagadd=["add"]),
+            METADATA.Overrides(tagsclear=True, tagremove=["old"]),
+        ):
+            with self.subTest(overrides=overrides), self.assertRaises(CORE.MediaError):
+                METADATA.validate_overrides(overrides)
+
+    def test_tag_edits_allow_xiaomi_metadata_atoms_to_change(self) -> None:
+        baseline = METADATA.AtomBaseline(
+            hashes={"meta": "meta-hash", "udta": "udta-hash"},
+            gps_groups=frozenset(),
+            has_keys_creation_date=False,
+        )
+        for overrides in (
+            METADATA.Overrides(tagadd=["new"]),
+            METADATA.Overrides(tagremove=["old"]),
+            METADATA.Overrides(tagsreplace=["new"]),
+            METADATA.Overrides(tagsclear=True),
+        ):
+            with self.subTest(overrides=overrides):
+                self.assertEqual(
+                    METADATA.allowed_final_atom_changes(baseline, overrides),
+                    {"meta", "udta"},
+                )
 
     def test_location_update_preserves_non_coordinate_fields(self) -> None:
         original = "(none) Role=shooting Lat=1.0 Lon=2.0 Alt=3.00 Body=earth Notes=keep"

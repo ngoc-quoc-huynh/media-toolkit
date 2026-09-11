@@ -575,7 +575,7 @@ def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
     media_kind(path)
     validate_overrides(overrides)
     if not overrides.requested:
-        raise MediaError("media edit requires at least one metadata change.")
+        raise MediaError("Metadata editing requires at least one change.")
     identity = file_identity(path)
     temporary = temporary_output(path)
     try:

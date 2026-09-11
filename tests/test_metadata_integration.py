@@ -141,6 +141,16 @@ class MetadataIntegrationTests(unittest.TestCase):
                             )
                         self.assertEqual(set(directory.iterdir()), set(files))
 
+            with (
+                mock.patch.object(SHORT.Path, "cwd", return_value=directory),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                SHORT.main(["-C"])
+            for path in files:
+                self.assertEqual(METADATA.current_tags(METADATA.exif_json(path)), [])
+            self.assertEqual(set(directory.iterdir()), set(files))
+
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_video_edit_accepts_an_explicit_capture_time(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

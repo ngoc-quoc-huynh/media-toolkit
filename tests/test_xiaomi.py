@@ -74,6 +74,25 @@ class XiaomiIntegrationTests(unittest.TestCase):
                 )
             )
             self.assertIn("tests/override", METADATA.current_tags(metadata))
+
+            tagged = Path(temporary) / "tagged.mp4"
+            OPERATIONS.transform(
+                source,
+                tagged,
+                mode="remux",
+                overrides=METADATA.Overrides(tagadd=["tests/clear"]),
+                force=False,
+            )
+            self.assertIn("tests/clear", METADATA.current_tags(METADATA.exif_json(tagged)))
+            cleared = Path(temporary) / "cleared.mp4"
+            OPERATIONS.transform(
+                tagged,
+                cleared,
+                mode="remux",
+                overrides=METADATA.Overrides(tagsclear=True),
+                force=False,
+            )
+            self.assertEqual(METADATA.current_tags(METADATA.exif_json(cleared)), [])
         self.assertEqual(METADATA.file_hash(source), before_hash)
         after_stat = source.stat()
         self.assertEqual(after_stat.st_mtime_ns, before_stat.st_mtime_ns)
