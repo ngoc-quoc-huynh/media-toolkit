@@ -1,5 +1,5 @@
 [tools]
 ffmpeg = "9.0.1"
-pipx = "1.17.2"
+pipx = "1.17.3"
 python = "3.14.7"
 ruff = "0.16.7"
