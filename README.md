@@ -5,15 +5,15 @@ metadata and Xiaomi/Android MP4 atoms, verifies every result, and publishes chan
 
 ## Prerequisites
 
-- Project tool versions from `mise.toml` (Python, pipx, FFmpeg, and FFprobe).
+- Project tool versions from `mise.toml` (Python, uv, FFmpeg, and FFprobe).
 - ExifTool.
 - Bento4 `mp4extract` and `mp4edit` for Xiaomi/Android MP4 metadata.
 
 Install the project tool versions defined in [`mise.toml`](mise.toml), then install the command:
 
 ```shell
-mise install
-pipx install . --force
+mise install --locked
+mise exec -- uv tool install . --force
 ```
 
 ## Commands

@@ -6,5 +6,9 @@
     ":configMigration",
     "helpers:pinGitHubActionDigests"
   ],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "automerge": true
+  },
   "semanticCommits": "enabled"
 }

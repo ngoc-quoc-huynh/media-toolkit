@@ -1,5 +1,13 @@
+min_version = "2026.9.7"
+
+[settings]
+lockfile_platforms = ["macos-arm64", "linux-x64"]
+
+[tool_config]
+locked = true
+
 [tools]
 ffmpeg = "9.0.1"
-pipx = "1.17.2"
 python = "3.14.7"
 ruff = "0.16.7"
+uv = "0.12.17"

@@ -10,6 +10,8 @@ on:
       - "tests/**"
       - "Makefile"
       - "mise.toml"
+      - "mise.lock"
+      - ".mise/**"
       - "pyproject.toml"
       - ".github/workflows/checks.yml"
 
@@ -35,7 +37,7 @@ jobs:
       - name: Install project tools
         uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4
         with:
-          install_args: "python ffmpeg ruff"
+          install_args: "python uv ffmpeg ruff"
           cache: true
 
       - name: Install media tools
@@ -64,7 +66,10 @@ jobs:
 
       - name: Check installed command
         run: |
-          python -m pip install .
+          uv tool install . --force
+          uv_tool_bin="$(uv tool dir --bin)"
+          echo "$uv_tool_bin" >> "$GITHUB_PATH"
+          export PATH="$uv_tool_bin:$PATH"
           media --help >/dev/null
           media --version
           python -c 'import importlib.metadata as metadata, media; assert media.__version__ == metadata.version("media")'
