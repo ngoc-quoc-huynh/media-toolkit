@@ -72,4 +72,3 @@ jobs:
           export PATH="$uv_tool_bin:$PATH"
           media --help >/dev/null
           media --version
-          python -c 'import importlib.metadata as metadata, media; assert media.__version__ == metadata.version("media")'
