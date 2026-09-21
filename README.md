@@ -117,3 +117,11 @@ Tests are grouped by responsibility; run one file with
 `PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_video_probe.py'`.
 
 Set `MEDIA_XIAOMI_FIXTURE` to a Xiaomi MP4 to include the opt-in preservation integration test.
+
+### Commit messages
+
+Use [Conventional Commits](AGENTS.md#working-style). Enable the local commit-message hook in each clone:
+
+```shell
+git config --local core.hooksPath .githooks
+```

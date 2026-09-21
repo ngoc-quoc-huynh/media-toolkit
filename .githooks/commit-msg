@@ -1,0 +1,20 @@
+#!/bin/sh
+
+LC_ALL=C awk '
+  NR == 1 {
+    # Autosquash prefixes are removed by git rebase --autosquash.
+    sub(/^(fixup|squash|amend)! /, "")
+    if ($0 !~ /^(feat|fix|docs|chore|ci|test|refactor|perf|build|style|revert)(\([a-z][a-z0-9-]*\))?!?: [^[:space:]]/) {
+      print "Invalid commit message. Use type(scope): summary or type: summary." > "/dev/stderr"
+      print "Types: feat, fix, docs, chore, ci, test, refactor, perf, build, style, revert." > "/dev/stderr"
+      exit 1
+    }
+    exit 0
+  }
+  END {
+    if (NR == 0) {
+      print "Commit message cannot be empty." > "/dev/stderr"
+      exit 1
+    }
+  }
+' "$1"
