@@ -12,8 +12,7 @@ metadata and Xiaomi/Android MP4 atoms, verifies every result, and publishes chan
 Install the project tool versions defined in [`mise.toml`](mise.toml), then install the command:
 
 ```shell
-mise install --locked
-mise exec -- uv tool install . --force
+make install
 ```
 
 ## Commands
