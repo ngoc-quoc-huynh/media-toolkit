@@ -35,6 +35,9 @@ security, simplicity, and efficient processing.
 
 - Inspect current code, tests, and documentation before changing behavior.
 - Make small, focused changes. Avoid broad refactors unless requested.
+- When committing, use Conventional Commits (`type: summary` or `type(scope): summary`)
+  with a short imperative summary. Scope by service or concern when useful. Use `chore(deps)` for routine upgrades.
+  Mark breaking changes with `!` and a `BREAKING CHANGE:` footer explaining the migration.
 - Keep public commands concise and scriptable. Update `README.md` and `--help` when an interface changes.
 - Add regression coverage for every preservation or path-safety fix. Use synthetic files in temporary directories.
 - Keep real Xiaomi media opt-in through `MEDIA_XIAOMI_FIXTURE`; never commit or copy a personal fixture into the
