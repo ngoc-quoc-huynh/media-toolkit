@@ -10,4 +10,4 @@ locked = true
 ffmpeg = "9.0.1"
 python = "3.14.7"
 ruff = "0.16.10"
-uv = "0.12.21"
+uv = "0.12.22"
