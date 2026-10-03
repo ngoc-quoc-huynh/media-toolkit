@@ -9,6 +9,7 @@ check:
 	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src $(PYTHON) -m media --help >/dev/null
 
 install:
+	brew install exiftool bento4
 	uv tool install . --force
 
 style:
