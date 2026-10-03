@@ -45,6 +45,7 @@ from .mp4 import (
     Mp4Layout,
     detects_xiaomi,
     mp4_layout,
+    restore_audio_edit_lists,
     set_display_rotation_matrix,
     stream_rotation,
     validate_display_matrix,
@@ -59,6 +60,7 @@ from .video import (
     expected_hevc_dimensions,
     hevc_arguments,
     numeric_time,
+    preservation_timing_arguments,
     probe,
     remux_arguments,
     verify_files,
@@ -435,10 +437,10 @@ def ffmpeg_transform(
         require_tool("mp4edit")
     duration_seconds: float | None = None
     expected_dimensions: tuple[int, int] | None = None
+    source_probe = probe(source)
     if mode == "remux":
         arguments = remux_arguments(source, temporary, rotation)
     elif mode == "hevc":
-        source_probe = probe(source)
         duration_seconds = numeric_time(source_probe.get("format", {}).get("duration"))
         if max_long_edge is not None and max_long_edge < 2:
             raise MediaError("--maxlongedge must be at least 2 pixels.")
@@ -454,12 +456,14 @@ def ffmpeg_transform(
         )
     else:
         raise MediaError(f"Unknown transform mode: {mode}")
+    arguments[-1:-1] = preservation_timing_arguments(source, source_probe)
     ffmpeg_run(
         arguments,
         label="Encoding" if mode == "hevc" else "Remuxing",
         duration_seconds=duration_seconds,
         show_eta=mode == "hevc",
     )
+    restore_audio_edit_lists(source, temporary)
     probe(temporary)
     stage("Preserving metadata...")
     copy_metadata_with_exiftool(source, temporary)

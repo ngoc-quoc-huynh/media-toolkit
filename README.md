@@ -98,6 +98,8 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
   and HEIC files without a single existing primary rotation tag are refused. Use
   `media verify ORIGINAL IMAGE --rotate DEGREES` with a saved original to verify separately.
 - Videos preserve streams, chapters, timing, orientation, color signaling, capture metadata, and Xiaomi atoms.
+- FFmpeg conversions retain source container clocks and copied audio edits, including AAC priming. HEVC presentation
+  spans are verified against container edits when frame reordering changes reported decode durations.
 - Plain MP4-to-MP4 remuxes use FFmpeg's `qt-faststart` when available to relocate container metadata without rewriting
   packets.
 - Remux `--rotate` sets display rotation metadata without re-encoding. Positive degrees rotate counter-clockwise;

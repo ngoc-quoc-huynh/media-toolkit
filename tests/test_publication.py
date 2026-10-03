@@ -121,6 +121,8 @@ class TransformTests(unittest.TestCase):
             with (
                 mock.patch.object(operations, "mp4_layout", return_value=None),
                 mock.patch.object(operations, "probe", return_value=probe_data),
+                mock.patch.object(operations, "preservation_timing_arguments", return_value=[]),
+                mock.patch.object(operations, "restore_audio_edit_lists"),
                 mock.patch.object(operations, "ffmpeg_run", side_effect=encode_larger),
                 mock.patch.object(operations, "copy_metadata_with_exiftool"),
                 mock.patch.object(operations, "apply_overrides"),
