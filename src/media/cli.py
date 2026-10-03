@@ -70,10 +70,11 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("file")
     item = commands.add_parser(
         "validate",
-        help="check GPS, filename timestamps, image extensions, and faststart",
+        help="validate archive files and move failures into failed/",
         description=(
             "Check for missing, empty, incomplete, or invalid GPS coordinates, filename "
-            "timestamps, image extensions, and faststart without changing files."
+            "timestamps, image extensions, and faststart. Move failures into a local "
+            "failed/ subdirectory unless already validating inside a directory named failed."
         ),
     )
     item.add_argument(
@@ -82,6 +83,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=".",
         metavar="FILE_OR_DIRECTORY",
         help="supported file or directory (default: current directory)",
+    )
+    item.add_argument(
+        "--no-move-failed", action="store_true", help="report failures without moving files"
     )
     item = commands.add_parser(
         "fix",
@@ -191,7 +195,7 @@ def command_main(argv: Sequence[str]) -> int:
     elif args.command == "gps":
         show_gps(args.file)
     elif args.command == "validate":
-        return validate_archive(args.path)
+        return validate_archive(args.path, move_failed=not args.no_move_failed)
     elif args.command == "fix":
         fix_extensions(args.path, dry_run=args.dry_run)
     elif args.command == "gpsset":

@@ -39,7 +39,7 @@ class ExtensionFixTests(unittest.TestCase):
         self.addCleanup(redirect.__exit__, None, None, None)
 
     def test_validation_reports_mismatch_alongside_missing_gps(self) -> None:
-        self.assertEqual(MEDIA.main(["validate", str(self.source)]), 1)
+        self.assertEqual(MEDIA.main(["validate", str(self.source), "--no-move-failed"]), 1)
         self.assertIn("expected .webp, found .jpg", self.stdout.getvalue())
         self.assertIn("missing GPS coordinates", self.stdout.getvalue())
         self.metadata.assert_called_once_with(self.source)
@@ -103,7 +103,7 @@ class ExtensionFixTests(unittest.TestCase):
                 self.metadata.return_value = metadata
                 with self.assertRaises(CORE.MediaError):
                     OPERATIONS.fix_extensions(self.source)
-                self.assertEqual(MEDIA.main(["validate", str(self.source)]), 1)
+                self.assertEqual(MEDIA.main(["validate", str(self.source), "--no-move-failed"]), 1)
                 self.assertEqual(list(self.directory.iterdir()), [self.source])
 
     def test_preflight_rejects_existing_destinations_including_aliases(self) -> None:
@@ -261,6 +261,48 @@ class ExtensionFixTests(unittest.TestCase):
     shutil.which("ffmpeg") and shutil.which("exiftool"), "FFmpeg/ExifTool unavailable"
 )
 class ExtensionIntegrationTests(unittest.TestCase):
+    def test_validation_moves_failed_image_without_changing_bytes_or_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary).resolve()
+            source = directory / "IMG_20260509_215218.jpg"
+            CORE.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=size=32x24",
+                    "-frames:v",
+                    "1",
+                    str(source),
+                ]
+            )
+            CORE.run(
+                [
+                    "exiftool",
+                    "-overwrite_original",
+                    "-XMP-dc:Description=synthetic fixture",
+                    "-EXIF:DateTimeOriginal=2026:05:09 21:52:18",
+                    str(source),
+                ]
+            )
+            before = source.read_bytes()
+            identity = OPERATIONS.file_identity(source)
+            with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                self.assertEqual(MEDIA.main(["validate", str(source)]), 1)
+                output = directory / "failed" / source.name
+                self.assertEqual(MEDIA.main(["validate", str(output)]), 1)
+            self.assertIn("missing GPS coordinates", stdout.getvalue())
+            self.assertEqual(output.read_bytes(), before)
+            self.assertEqual(OPERATIONS.file_identity(output), identity)
+            metadata = METADATA.exif_json(output, ["-XMP-dc:Description", "-EXIF:DateTimeOriginal"])
+            self.assertEqual(metadata["XMP-dc:Description"], "synthetic fixture")
+            self.assertEqual(metadata["ExifIFD:DateTimeOriginal"], "2026:05:09 21:52:18")
+            self.assertFalse(source.exists())
+            self.assertFalse((output.parent / "failed").exists())
+
     def test_real_detected_formats_and_byte_preserving_fixes(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary).resolve()
@@ -305,7 +347,9 @@ class ExtensionIntegrationTests(unittest.TestCase):
                     original = source.read_bytes()
                     identity = OPERATIONS.file_identity(source)
                     with contextlib.redirect_stdout(io.StringIO()) as stdout:
-                        self.assertEqual(MEDIA.main(["validate", str(source)]), 1)
+                        self.assertEqual(
+                            MEDIA.main(["validate", str(source), "--no-move-failed"]), 1
+                        )
                         self.assertEqual(MEDIA.main(["fix", str(source)]), 0)
                         self.assertEqual(MEDIA.main(["validate", str(correct)]), 0)
                     self.assertIn(f"expected {extension}", stdout.getvalue())

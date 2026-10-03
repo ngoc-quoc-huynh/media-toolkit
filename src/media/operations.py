@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -95,7 +96,7 @@ class OutputTarget:
 
 
 @dataclass(frozen=True)
-class ExtensionFix:
+class PreparedRename:
     source: Path
     output: Path
     identity: tuple[int, int, int, int]
@@ -811,7 +812,10 @@ def has_filename_timestamp(path: Path) -> bool:
 
 
 def validation_files(path_value: str | Path) -> list[Path]:
-    path = Path(path_value).expanduser().resolve()
+    requested = Path(path_value).expanduser()
+    if requested.is_symlink():
+        raise MediaError(f"Refusing a symbolic-link target: {requested}")
+    path = requested.resolve()
     if path.is_file():
         media_kind(path)
         return [path]
@@ -895,23 +899,58 @@ def print_archive_summary(files: Sequence[Path], failed: Sequence[Path]) -> None
             print(f"  {path}")
 
 
-def validate_archive(path_value: str | Path = ".") -> int:
+def validate_archive(path_value: str | Path = ".", *, move_failed: bool = True) -> int:
     files = validation_files(path_value)
     if not files:
         status("No supported media files found.", "warning")
         print_archive_summary(files, ())
         return 1
     require_tool("exiftool")
+    directory = files[0].parent
+    move_failed = move_failed and directory.name != "failed"
+    try:
+        identities = {path: file_identity(path) for path in files} if move_failed else {}
+    except OSError as error:
+        raise MediaError(f"Could not prepare validation files: {error}") from error
     failed: list[Path] = []
     for path in files:
         if not print_archive_result(path, archive_file_errors(path)):
             failed.append(path)
     print_archive_summary(files, failed)
+    if failed and move_failed:
+        move_failed_files(failed, identities)
     return 1 if failed else 0
 
 
-def prepare_extension_fixes(files: Sequence[Path]) -> list[ExtensionFix]:
-    fixes: list[ExtensionFix] = []
+def move_failed_files(
+    files: Sequence[Path], identities: dict[Path, tuple[int, int, int, int]]
+) -> None:
+    destination = files[0].parent / "failed"
+    moves = [PreparedRename(path, destination / path.name, identities[path]) for path in files]
+    try:
+        if destination.is_symlink():
+            raise MediaError(f"Refusing a symbolic-link failed directory: {destination}")
+        if os.path.lexists(destination) and not destination.is_dir():
+            raise MediaError(f"Failed destination is not a directory: {destination}")
+        for item in moves:
+            require_rename_identity(item.source, item.identity, "failed-file move")
+            if os.path.lexists(item.output):
+                raise MediaError(f"Failed-file destination already exists: {item.output}")
+        destination.mkdir(exist_ok=True)
+        # Pin the destination so replacing it with a symlink cannot redirect writes or rollback.
+        descriptor = os.open(destination, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            publish_renames(moves, operation="failed-file move", output_directory_fd=descriptor)
+        finally:
+            os.close(descriptor)
+    except OSError as error:
+        raise MediaError(f"Failed-file move failed: {error}") from error
+    for item in moves:
+        status(f"Moved: {item.source} -> {item.output}")
+
+
+def prepare_extension_fixes(files: Sequence[Path]) -> list[PreparedRename]:
+    fixes: list[PreparedRename] = []
     outputs: set[Path] = set()
     for path in files:
         source = require_writable_file(path)
@@ -923,48 +962,106 @@ def prepare_extension_fixes(files: Sequence[Path]) -> list[ExtensionFix]:
         if os.path.lexists(output) or output in outputs:
             raise MediaError(f"Extension fix destination already exists or collides: {output}")
         outputs.add(output)
-        fixes.append(ExtensionFix(source, output, identity))
+        fixes.append(PreparedRename(source, output, identity))
     return fixes
 
 
-def require_fix_identity(path: Path, identity: tuple[int, int, int, int]) -> None:
-    if path.is_symlink() or not path.is_file() or file_identity(path) != identity:
-        raise MediaError(f"File changed during extension fix: {path}")
+def require_rename_identity(
+    path: Path,
+    identity: tuple[int, int, int, int],
+    operation: str,
+    *,
+    directory_fd: int | None = None,
+) -> None:
+    info = os.stat(
+        path if directory_fd is None else path.name,
+        dir_fd=directory_fd,
+        follow_symlinks=False,
+    )
+    actual = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+    if not stat.S_ISREG(info.st_mode) or actual != identity:
+        raise MediaError(f"File changed during {operation}: {path}")
 
 
-def publish_extension_fixes(fixes: Sequence[ExtensionFix]) -> None:
-    linked: list[ExtensionFix] = []
+def publish_renames(
+    items: Sequence[PreparedRename],
+    *,
+    operation: str,
+    output_directory_fd: int | None = None,
+) -> None:
+    def require_output_directory(path: Path) -> None:
+        if output_directory_fd is None:
+            return
+        actual = path.parent.stat(follow_symlinks=False)
+        expected = os.fstat(output_directory_fd)
+        if not stat.S_ISDIR(actual.st_mode) or (actual.st_dev, actual.st_ino) != (
+            expected.st_dev,
+            expected.st_ino,
+        ):
+            raise MediaError(f"Destination directory changed during {operation}: {path.parent}")
+
+    linked: list[PreparedRename] = []
     try:
         # Exclusive links prevent overwriting a destination even if it appears after preflight.
         # Keep every original name until all destination links have been verified.
-        for item in fixes:
-            require_fix_identity(item.source, item.identity)
-            os.link(item.source, item.output, follow_symlinks=False)
+        for item in items:
+            require_output_directory(item.output)
+            require_rename_identity(item.source, item.identity, operation)
+            try:
+                os.link(
+                    item.source,
+                    item.output if output_directory_fd is None else item.output.name,
+                    dst_dir_fd=output_directory_fd,
+                    follow_symlinks=False,
+                )
+            except OSError as error:
+                raise MediaError(
+                    f"Could not create destination; hard-link support is required: {item.output}: {error}"
+                ) from error
             linked.append(item)
-            require_fix_identity(item.output, item.identity)
+            require_rename_identity(
+                item.output, item.identity, operation, directory_fd=output_directory_fd
+            )
         for item in linked:
-            require_fix_identity(item.source, item.identity)
-            require_fix_identity(item.output, item.identity)
+            require_output_directory(item.output)
+            require_rename_identity(item.source, item.identity, operation)
+            require_rename_identity(
+                item.output, item.identity, operation, directory_fd=output_directory_fd
+            )
             item.source.unlink()
     except BaseException as error:
         rollback_errors = []
         for item in reversed(linked):
             try:
-                require_fix_identity(item.output, item.identity)
+                require_rename_identity(
+                    item.output, item.identity, operation, directory_fd=output_directory_fd
+                )
                 if not os.path.lexists(item.source):
-                    os.link(item.output, item.source, follow_symlinks=False)
-                require_fix_identity(item.source, item.identity)
-                item.output.unlink()
+                    os.link(
+                        item.output if output_directory_fd is None else item.output.name,
+                        item.source,
+                        src_dir_fd=output_directory_fd,
+                        follow_symlinks=False,
+                    )
+                require_rename_identity(item.source, item.identity, operation)
+                if output_directory_fd is None:
+                    item.output.unlink()
+                else:
+                    os.unlink(item.output.name, dir_fd=output_directory_fd)
             except (OSError, MediaError) as rollback_error:
                 rollback_errors.append(f"{item.output}: {rollback_error}")
         if rollback_errors:
             raise MediaError(
-                f"Extension fix failed: {error}\nRollback incomplete; retained paths:\n  - "
+                f"{operation.capitalize()} failed: {error}\nRollback incomplete; retained paths:\n  - "
                 + ERROR_LIST_SEPARATOR.join(rollback_errors)
             ) from error
         if not isinstance(error, Exception):
             raise
-        raise MediaError(f"Extension fix failed: {error}") from error
+        raise MediaError(f"{operation.capitalize()} failed: {error}") from error
+
+
+def publish_extension_fixes(fixes: Sequence[PreparedRename]) -> None:
+    publish_renames(fixes, operation="extension fix")
 
 
 def fix_extensions(path_value: str | Path = ".", *, dry_run: bool = False) -> None:

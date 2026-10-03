@@ -22,7 +22,7 @@ make install
 | Show version              | `media --version`                                                                                   |
 | Inspect a file            | `media FILE` or `media inspect FILE [--all] [--validate]`                                           |
 | Show GPS                  | `media gps FILE`                                                                                    |
-| Validate archive files    | `media validate [FILE_OR_DIRECTORY]`                                                                |
+| Validate archive files    | `media validate [FILE_OR_DIRECTORY] [--no-move-failed]`                                              |
 | Fix image extensions      | `media fix [FILE_OR_DIRECTORY] [--dry-run]`                                                         |
 | Edit metadata             | `media [FILE] [-g LAT,LON] [-d DATE] [-t TAG]... [-x TAG]... [-T TAG]... [-C] [-m append\|replace]` |
 | Rotate an image           | `media IMAGE -r\|--rotate 0\|-90\|90\|180`                                                          |
@@ -52,6 +52,7 @@ media -g "51.036703,12.109936" -t context/friends
 media -c source.mp4 target.mp4
 media validate
 media validate VID_20260509_215218.mp4
+media validate --no-move-failed
 media fix --dry-run
 media fix locket.jpg
 media remux input.mp4 output.mp4
@@ -70,10 +71,15 @@ batch is published successfully. Dates without a time are stored at noon. Explic
 `media validate` checks supported files directly in the current directory, or only the supplied file. Each file must
 contain GPS coordinates and a valid `YYYYMMDD_HHMMSS` timestamp somewhere in its name; arbitrary prefixes and suffixes
 are allowed. Image extensions must match the detected format; `.jpg` and `.jpeg` are both valid for JPEG. Videos must
-also use faststart. The final summary lists the scan count and every failed file.
+also use faststart. The final summary lists the scan count and every failed file. After checking all files, failures
+move into a local `failed/` subdirectory with their contents, metadata, timestamps, and names preserved. For a single
+file, the destination is beside that file. Use `--no-move-failed` to leave files in place. Validation inside a directory
+named exactly `failed` also leaves files in place, including single-file inputs; it never creates `failed/failed/`.
+Moves refuse destination collisions and symlinks, require hard-link support, and roll back on failure. Any validation
+or movement failure returns exit code 1.
 
 GPS checks report missing, empty, incomplete, nonnumeric, nonfinite, or out-of-range coordinate fields, including
-faulty fields alongside valid coordinates. Valid zero coordinates are accepted. Validation does not change files;
+faulty fields alongside valid coordinates. Valid zero coordinates are accepted. Validation does not edit file contents;
 it cannot determine whether GPS was lost during transfer or recover a location without the original.
 
 `media fix` corrects extensions of supported images only, without changing file contents or embedded metadata. It
