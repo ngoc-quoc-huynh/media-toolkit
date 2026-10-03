@@ -20,7 +20,8 @@ def build_parser() -> argparse.ArgumentParser:
         epilog="""specialized commands:
   media inspect FILE [--all] [--validate]
   media gps FILE
-  media validate [FILE_OR_DIRECTORY]
+  media validate [FILE_OR_DIRECTORY] [--no-move-failed]
+    Move failures into failed/ unless already inside a directory named failed.
   media fix [FILE_OR_DIRECTORY] [--dry-run]
   media tagadd|tagremove FILE TAG...
   media metadatacopy SOURCE TARGET
