@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import datetime as dt
 import os
 import re
 import shlex
@@ -68,7 +67,6 @@ from .video import (
     video_streams,
 )
 
-FILENAME_TIMESTAMP = re.compile(r"(\d{8})_(\d{6})")
 WEBP_EXTENSION = ".webp"
 WEBP_MIME_TYPE = "image/webp"
 ERROR_LIST_SEPARATOR = "\n  - "
@@ -805,16 +803,6 @@ def show_gps(path_value: str | Path) -> None:
     )
 
 
-def has_filename_timestamp(path: Path) -> bool:
-    for date_value, time_value in FILENAME_TIMESTAMP.findall(path.stem):
-        try:
-            dt.datetime.strptime(date_value + time_value, "%Y%m%d%H%M%S")
-        except ValueError:
-            continue
-        return True
-    return False
-
-
 def validation_files(path_value: str | Path) -> list[Path]:
     requested = Path(path_value).expanduser()
     if requested.is_symlink():
@@ -878,8 +866,6 @@ def archive_video_errors(path: Path) -> list[str]:
 
 def archive_file_errors(path: Path) -> list[str]:
     errors = archive_metadata_errors(path)
-    if not has_filename_timestamp(path):
-        errors.append("name has no valid YYYYMMDD_HHMMSS timestamp")
     errors.extend(archive_video_errors(path))
     return errors
 

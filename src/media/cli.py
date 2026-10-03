@@ -72,8 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
         "validate",
         help="validate archive files and move failures into failed/",
         description=(
-            "Check for missing, empty, incomplete, or invalid GPS coordinates, filename "
-            "timestamps, image extensions, and faststart. Move failures into a local "
+            "Check for missing, empty, incomplete, or invalid GPS coordinates, image "
+            "extensions, and faststart. Move failures into a local "
             "failed/ subdirectory unless already validating inside a directory named failed."
         ),
     )
