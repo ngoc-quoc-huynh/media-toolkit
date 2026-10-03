@@ -35,7 +35,7 @@ from .metadata import (
     apply_overrides,
     copy_metadata_with_exiftool,
     exif_json,
-    has_valid_gps,
+    gps_validation_errors,
     restore_xiaomi_atoms,
     validate_overrides,
     verify_final_atoms,
@@ -843,7 +843,7 @@ def archive_metadata_errors(path: Path) -> list[str]:
         metadata = exif_json(path)
     except MediaError as error:
         return [str(error)]
-    errors = [] if has_valid_gps(metadata) else ["missing or invalid GPS coordinates"]
+    errors = gps_validation_errors(metadata)
     if path.suffix.lower() in IMAGE_EXTENSIONS:
         try:
             extension = image_extension(path, metadata)

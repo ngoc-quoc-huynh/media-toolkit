@@ -187,6 +187,70 @@ def has_valid_gps(metadata: dict[str, Any]) -> bool:
     )
 
 
+def has_valid_video_gps(tag: str, value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    if tag == LOCATION_INFORMATION_TAG:
+        latitudes = re.findall(r"(?<!\S)Lat=(\S*)", value)
+        longitudes = re.findall(r"(?<!\S)Lon=(\S*)", value)
+        if len(latitudes) != 1 or len(longitudes) != 1:
+            return False
+        parts = [latitudes[0], longitudes[0]]
+    else:
+        # ExifTool -n converts ISO 6709 to space-separated decimal coordinates.
+        parts = value.split()
+        if len(parts) not in (2, 3):
+            return False
+    try:
+        coordinates = [float(part) for part in parts]
+    except ValueError, OverflowError:
+        return False
+    return (
+        all(math.isfinite(coordinate) for coordinate in coordinates)
+        and abs(coordinates[0]) <= 90
+        and abs(coordinates[1]) <= 180
+    )
+
+
+def gps_validation_errors(metadata: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    pairs = (
+        ("Composite:GPSLatitude", "Composite:GPSLongitude"),
+        (XMP_GPS_LATITUDE_TAG, XMP_GPS_LONGITUDE_TAG),
+        (GPS_LATITUDE_TAG, GPS_LONGITUDE_TAG),
+    )
+    for latitude_tag, longitude_tag in pairs:
+        if latitude_tag not in metadata and longitude_tag not in metadata:
+            continue
+        for tag, limit in ((latitude_tag, 90), (longitude_tag, 180)):
+            if tag not in metadata:
+                errors.append(f"incomplete GPS coordinates: missing {tag}")
+                continue
+            value = metadata[tag]
+            if value is None or (isinstance(value, str) and not value.strip()):
+                errors.append(f"empty GPS field: {tag}")
+                continue
+            try:
+                coordinate = float(value)
+            except TypeError, ValueError, OverflowError:
+                errors.append(f"invalid GPS coordinate: {tag}")
+                continue
+            if isinstance(value, bool) or not math.isfinite(coordinate) or abs(coordinate) > limit:
+                errors.append(f"invalid GPS coordinate: {tag}")
+    for tag in (GPS_LATITUDE_REF_TAG, GPS_LONGITUDE_REF_TAG, *VIDEO_GPS_TAGS):
+        if tag in metadata:
+            value = metadata[tag]
+            if value is None or (isinstance(value, str) and not value.strip()):
+                errors.append(f"empty GPS field: {tag}")
+            elif tag in VIDEO_GPS_TAGS and not has_valid_video_gps(tag, value):
+                errors.append(f"invalid GPS coordinates: {tag}")
+    if not errors and not has_valid_gps(metadata):
+        coordinate_tags = {tag for pair in pairs for tag in pair} | set(VIDEO_GPS_TAGS)
+        reason = "invalid" if coordinate_tags.intersection(metadata) else "missing"
+        errors.append(f"{reason} GPS coordinates")
+    return errors
+
+
 def gps_groups(metadata: dict[str, Any]) -> frozenset[str]:
     return frozenset(tag for tag in VIDEO_GPS_TAGS if tag in metadata)
 

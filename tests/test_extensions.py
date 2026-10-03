@@ -41,7 +41,7 @@ class ExtensionFixTests(unittest.TestCase):
     def test_validation_reports_mismatch_alongside_missing_gps(self) -> None:
         self.assertEqual(MEDIA.main(["validate", str(self.source)]), 1)
         self.assertIn("expected .webp, found .jpg", self.stdout.getvalue())
-        self.assertIn("missing or invalid GPS", self.stdout.getvalue())
+        self.assertIn("missing GPS coordinates", self.stdout.getvalue())
         self.metadata.assert_called_once_with(self.source)
 
     def test_supported_formats_and_aliases(self) -> None:

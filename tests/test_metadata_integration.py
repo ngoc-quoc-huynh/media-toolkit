@@ -18,6 +18,51 @@ import media.video as VIDEO
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is unavailable")
 class MetadataIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_archive_validation_detects_gps_removed_from_a_synthetic_image(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            image = Path(temporary) / "IMG_20260509_215218.jpg"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=red:size=32x24",
+                    "-frames:v",
+                    "1",
+                    str(image),
+                ],
+                check=True,
+            )
+            subprocess.run(
+                [
+                    "exiftool",
+                    "-overwrite_original",
+                    "-GPSLatitude=51.5",
+                    "-GPSLatitudeRef=N",
+                    "-GPSLongitude=12.25",
+                    "-GPSLongitudeRef=E",
+                    str(image),
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            self.assertEqual(OPERATIONS.archive_file_errors(image), [])
+            subprocess.run(
+                ["exiftool", "-overwrite_original", "-GPS:All=", str(image)],
+                check=True,
+                stdout=subprocess.DEVNULL,
+            )
+            before = image.read_bytes()
+            self.assertEqual(OPERATIONS.archive_file_errors(image), ["missing GPS coordinates"])
+            self.assertEqual(image.read_bytes(), before)
+            self.assertEqual(list(image.parent.iterdir()), [image])
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_image_edit_and_metadata_copy_restore_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.jpg"

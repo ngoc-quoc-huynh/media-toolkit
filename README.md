@@ -72,6 +72,10 @@ contain GPS coordinates and a valid `YYYYMMDD_HHMMSS` timestamp somewhere in its
 are allowed. Image extensions must match the detected format; `.jpg` and `.jpeg` are both valid for JPEG. Videos must
 also use faststart. The final summary lists the scan count and every failed file.
 
+GPS checks report missing, empty, incomplete, nonnumeric, nonfinite, or out-of-range coordinate fields, including
+faulty fields alongside valid coordinates. Valid zero coordinates are accepted. Validation does not change files;
+it cannot determine whether GPS was lost during transfer or recover a location without the original.
+
 `media fix` corrects extensions of supported images only, without changing file contents or embedded metadata. It
 does not fix GPS, dates, or videos. Directory scans are nonrecursive and skip symlinks; explicit symlink targets,
 unknown formats, and destination collisions are refused. All renames are preflighted; failures roll back earlier

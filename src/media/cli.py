@@ -69,7 +69,12 @@ def build_parser() -> argparse.ArgumentParser:
     item = commands.add_parser("gps")
     item.add_argument("file")
     item = commands.add_parser(
-        "validate", help="check GPS, filename timestamps, image extensions, and faststart"
+        "validate",
+        help="check GPS, filename timestamps, image extensions, and faststart",
+        description=(
+            "Check for missing, empty, incomplete, or invalid GPS coordinates, filename "
+            "timestamps, image extensions, and faststart without changing files."
+        ),
     )
     item.add_argument(
         "path",
