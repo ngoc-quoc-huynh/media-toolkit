@@ -69,10 +69,10 @@ subdirectories. Multi-file edits report each updated path, then a count and elap
 batch is published successfully. Dates without a time are stored at noon. Explicit MP4/MOV times are interpreted as UTC.
 
 `media validate` checks supported files directly in the current directory, or only the supplied file. Each file must
-contain GPS coordinates and a valid `YYYYMMDD_HHMMSS` timestamp somewhere in its name; arbitrary prefixes and suffixes
-are allowed. Image extensions must match the detected format; `.jpg` and `.jpeg` are both valid for JPEG. Videos must
-also use faststart. The final summary lists the scan count and every failed file. After checking all files, failures
-move into a local `failed/` subdirectory with their contents, metadata, timestamps, and names preserved. For a single
+contain GPS coordinates; filenames do not need a timestamp. Image extensions must match the detected format;
+`.jpg` and `.jpeg` are both valid for JPEG. Videos must also use faststart. The final summary lists the scan count and
+every failed file. After checking all files, failures move into a local `failed/` subdirectory with their contents,
+metadata, timestamps, and names preserved. For a single
 file, the destination is beside that file. Use `--no-move-failed` to leave files in place. Validation inside a directory
 named exactly `failed` also leaves files in place, including single-file inputs; it never creates `failed/failed/`.
 Moves refuse destination collisions and symlinks, require hard-link support, and roll back on failure. Any validation
