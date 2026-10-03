@@ -13,6 +13,102 @@ import media.video as VIDEO
 
 
 class VideoTimingTests(unittest.TestCase):
+    def test_hevc_edit_span_requires_complete_frame_timestamps_and_matching_container_end(
+        self,
+    ) -> None:
+        source_frames = (VIDEO.FrameTiming(0, 0.016667), VIDEO.FrameTiming(17.35, 0.016667))
+        target_frames = (source_frames[0], VIDEO.FrameTiming(17.35, 0.066667))
+        cases = (
+            (17.366667, 17.366667, target_frames, True),
+            (None, 17.366667, target_frames, False),
+            (17.366667, None, target_frames, False),
+            (17.366667, 17.316667, target_frames, False),
+            (17.416667, 17.416667, target_frames, False),
+            (17.366667, 17.366667, target_frames[:1], False),
+            (
+                17.366667,
+                17.366667,
+                (source_frames[0], VIDEO.FrameTiming(17.34, 0.066667)),
+                False,
+            ),
+        )
+        for source_span, target_span, frames, expected in cases:
+            with self.subTest(source_span=source_span, target_span=target_span, frames=frames):
+                with mock.patch.object(
+                    VIDEO, "video_edit_duration", side_effect=(source_span, target_span)
+                ):
+                    self.assertEqual(
+                        VIDEO._hevc_edit_span_matches(
+                            Path("source.mov"), Path("target.mp4"), source_frames, frames
+                        ),
+                        expected,
+                    )
+
+    def test_hevc_edit_span_proof_handles_reordering_without_accepting_clipping(self) -> None:
+        source_stream = {
+            "codec_type": "video",
+            "codec_name": "h264",
+            "width": 64,
+            "height": 48,
+            "time_base": "1/600",
+            "start_time": "0",
+            "duration": "17.366667",
+            "has_b_frames": 2,
+        }
+        target_stream = {**source_stream, "codec_name": "hevc", "duration": "17.316667"}
+        source = {
+            "streams": [source_stream],
+            "format": {"start_time": "0", "duration": "17.423459"},
+        }
+        target = {"streams": [target_stream], "format": source["format"]}
+        source_frames = (VIDEO.FrameTiming(0, 0.016667), VIDEO.FrameTiming(17.35, 0.016667))
+        target_frames = (source_frames[0], VIDEO.FrameTiming(17.35, 0.066667))
+        source_packets = VIDEO.VideoPacketTiming(17.366667, 17.366667)
+        target_packets = VIDEO.VideoPacketTiming(17.316667, 17.416667)
+        cases = (
+            (target, target_packets, (17.366667, 17.366667), True),
+            (target, target_packets, (17.366667, 17.316667), False),
+            (target, VIDEO.VideoPacketTiming(17.3, 17.416667), (17.366667, 17.366667), False),
+            (target, VIDEO.VideoPacketTiming(17.316667, 17.5), (17.366667, 17.366667), False),
+            (
+                {**target, "streams": [{**target_stream, "has_b_frames": 0}]},
+                target_packets,
+                (17.366667, 17.366667),
+                False,
+            ),
+            (
+                {**target, "format": {"start_time": "0", "duration": "17.379459"}},
+                target_packets,
+                (17.366667, 17.366667),
+                False,
+            ),
+        )
+        for data, packets, spans, accepted in cases:
+            with self.subTest(target=data, packets=packets, spans=spans):
+                with (
+                    mock.patch.object(VIDEO, "video_edit_duration", side_effect=spans),
+                    mock.patch.object(
+                        VIDEO, "video_packet_timing", side_effect=(source_packets, packets)
+                    ),
+                ):
+                    errors, delta, proof = VIDEO._compare_hevc_timing_metadata(
+                        Path("source.mov"),
+                        Path("target.mp4"),
+                        source,
+                        data,
+                        source_frames,
+                        target_frames,
+                    )
+                errors += VIDEO.compare_video_probes(
+                    source,
+                    data,
+                    "hevc",
+                    expected_dimensions=(64, 48),
+                    allowed_hevc_duration_delta=delta,
+                    hevc_duration_proof=proof,
+                )
+                self.assertEqual(not errors, accepted)
+
     def test_stream_verification_detects_loss_and_timing_changes(self) -> None:
         source = {
             "streams": [

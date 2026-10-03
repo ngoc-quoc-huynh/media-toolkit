@@ -39,6 +39,7 @@ from .metadata import (
 from .mp4 import (
     canonical_display_matrix,
     display_matrix_values,
+    movie_timescale,
     mp4_layout,
     non_display_side_data,
     rotation_matches,
@@ -46,6 +47,7 @@ from .mp4 import (
     validate_display_matrix,
     validate_remux_rotation,
     validated_stream_rotation,
+    video_edit_duration,
 )
 
 COLOR_FIELDS = (
@@ -881,6 +883,8 @@ def proven_hevc_duration_deltas(
     frame_proof: FrameTimingProof,
     source_packet_timing: VideoPacketTiming,
     target_packet_timing: VideoPacketTiming,
+    *,
+    edit_span_proven: bool = False,
 ) -> HevcDurationProof | None:
     source_video = video_streams(source_probe)[0]
     target_video = video_streams(target_probe)[0]
@@ -948,17 +952,25 @@ def proven_hevc_duration_deltas(
             rel_tol=0.0,
             abs_tol=TIMING_ROUNDING_TOLERANCE,
         )
-        and math.isclose(
-            target_packet_timing.presentation_endpoint - source_packet_timing.presentation_endpoint,
-            frame_proof.endpoint_delta,
-            rel_tol=0.0,
-            abs_tol=TIMING_ROUNDING_TOLERANCE,
+        and (
+            edit_span_proven
+            or math.isclose(
+                target_packet_timing.presentation_endpoint
+                - source_packet_timing.presentation_endpoint,
+                frame_proof.endpoint_delta,
+                rel_tol=0.0,
+                abs_tol=TIMING_ROUNDING_TOLERANCE,
+            )
         )
     ):
         return None
     stream_delta = target_stream_duration - source_stream_duration
     format_delta = target_format_duration - source_format_duration
     maximum_stream_delta = frame_proof.source_final_duration * (reordered_frames + 1)
+    if edit_span_proven and abs(target_frame_endpoint - source_frame_endpoint) > (
+        maximum_stream_delta + TIMING_ROUNDING_TOLERANCE
+    ):
+        return None
     target_format_endpoint = target_format_start + target_format_duration
     if (
         stream_delta > stream_tolerance
@@ -1631,6 +1643,24 @@ def _compare_hevc_timing_metadata(
         if source_frame_timings
         else None
     )
+    edit_span_proven = False
+    if (
+        fallback_endpoint_delta is None
+        and source_frame_timings
+        and target_frame_timings
+        and abs(
+            target_frame_timings[-1].timestamp
+            + target_frame_timings[-1].duration
+            - source_frame_timings[-1].timestamp
+            - source_frame_timings[-1].duration
+        )
+        > source_frame_timings[-1].duration
+    ):
+        edit_span_proven = _hevc_edit_span_matches(
+            source, target, source_frame_timings, target_frame_timings
+        )
+    if edit_span_proven:
+        fallback_endpoint_delta = 0.0
     frame_errors, frame_timing_proof = compare_hevc_frame_timings(
         source_frame_timings,
         target_frame_timings,
@@ -1657,8 +1687,31 @@ def _compare_hevc_timing_metadata(
                 frame_timing_proof,
                 video_packet_timing(source),
                 video_packet_timing(target),
+                edit_span_proven=edit_span_proven,
             )
     return errors, allowed_hevc_duration_delta, hevc_duration_proof
+
+
+def _hevc_edit_span_matches(
+    source: Path,
+    target: Path,
+    source_frames: Sequence[FrameTiming],
+    target_frames: Sequence[FrameTiming],
+) -> bool:
+    if not source_frames or len(source_frames) != len(target_frames):
+        return False
+    source_span, target_span = video_edit_duration(source), video_edit_duration(target)
+    if source_span is None or target_span is None:
+        return False
+    endpoint = source_frames[-1].timestamp + source_frames[-1].duration
+    return (
+        math.isclose(source_span, endpoint, rel_tol=0.0, abs_tol=TIMING_ROUNDING_TOLERANCE)
+        and math.isclose(target_span, endpoint, rel_tol=0.0, abs_tol=TIMING_ROUNDING_TOLERANCE)
+        and all(
+            math.isclose(a.timestamp, b.timestamp, rel_tol=0.0, abs_tol=TIMING_ROUNDING_TOLERANCE)
+            for a, b in zip(source_frames, target_frames)
+        )
+    )
 
 
 def _compare_remux_packet_metadata(
@@ -2045,6 +2098,35 @@ def remux_arguments(source: Path, target: Path, rotation: int | None = None) -> 
             str(target),
         ]
     )
+    return arguments
+
+
+def preservation_timing_arguments(source: Path, data: dict[str, Any]) -> list[str]:
+    scale = movie_timescale(source)
+    if scale > 2**31 - 1:
+        raise MediaError("The source movie timescale exceeds FFmpeg's supported range.")
+    arguments = [
+        "-copyts",
+        "-avoid_negative_ts",
+        "disabled",
+        "-movie_timescale",
+        str(scale),
+    ]
+    time_bases: set[Fraction] = set()
+    for stream in video_streams(data):
+        try:
+            time_base = Fraction(str(stream.get("time_base")))
+        except ValueError, ZeroDivisionError:
+            raise MediaError("Could not determine the source video time base.") from None
+        if time_base <= 0:
+            raise MediaError("Invalid source video time base.")
+        time_bases.add(time_base)
+    # FFmpeg's option applies to all video tracks. Mixed clocks must still pass
+    # the per-stream verifier rather than being coerced to one shared clock.
+    if len(time_bases) == 1:
+        time_base = next(iter(time_bases))
+        if time_base.numerator == 1 and time_base.denominator <= 2**31 - 1:
+            arguments.extend(["-video_track_timescale", str(time_base.denominator)])
     return arguments
 
 

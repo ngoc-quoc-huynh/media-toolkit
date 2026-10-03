@@ -101,6 +101,165 @@ def direct_boxes(layout: Mp4Layout, kind: str) -> list[Box]:
     return [box for box in layout.moov_children if box.kind == kind]
 
 
+def _one_box(path: Path, boxes: Sequence[Box], kind: str) -> Box:
+    matches = [box for box in boxes if box.kind == kind]
+    if len(matches) != 1:
+        raise MediaError(f"Expected one {kind} box, found {len(matches)}: {path}")
+    return matches[0]
+
+
+def _box_payload(path: Path, box: Box) -> bytes:
+    if box.size - box.header_size > 48:
+        raise MediaError(f"Unsupported audio edit list size: {path}")
+    with path.open("rb") as stream:
+        stream.seek(box.payload_offset)
+        return stream.read(box.size - box.header_size)
+
+
+def _timing_header(path: Path, box: Box) -> tuple[int, int, int, int]:
+    # Return timescale, duration, duration offset, and duration width.
+    with path.open("rb") as stream:
+        stream.seek(box.payload_offset)
+        data = stream.read(min(box.size - box.header_size, 36))
+    if not data or data[0] not in (0, 1):
+        raise MediaError(f"Unsupported {box.kind} timing header: {path}")
+    offset, width = (24, 8) if data[0] == 1 else (16, 4)
+    if box.kind == "tkhd":
+        offset += 4
+        timescale = 0
+    else:
+        if len(data) < offset:
+            raise MediaError(f"Truncated {box.kind} timing header: {path}")
+        timescale = int.from_bytes(data[offset - 4 : offset], "big")
+        if not timescale:
+            raise MediaError(f"Invalid {box.kind} timescale: {path}")
+    if len(data) < offset + width:
+        raise MediaError(f"Truncated {box.kind} timing header: {path}")
+    duration = int.from_bytes(data[offset : offset + width], "big")
+    return timescale, duration, box.payload_offset + offset, width
+
+
+def movie_timescale(path: Path) -> int:
+    header = _one_box(path, mp4_layout(path).moov_children, "mvhd")
+    return _timing_header(path, header)[0]
+
+
+def _track_edit_boxes(
+    path: Path, track: Box, handler_type: bytes = b"soun"
+) -> tuple[Box, Box, Box] | None:
+    children = read_boxes(path, track.payload_offset, track.end)
+    media = _one_box(path, children, "mdia")
+    media_children = read_boxes(path, media.payload_offset, media.end)
+    handler = _one_box(path, media_children, "hdlr")
+    if handler.size - handler.header_size < 12:
+        raise MediaError(f"Truncated audio handler: {path}")
+    with path.open("rb") as stream:
+        stream.seek(handler.payload_offset + 8)
+        matches = stream.read(4) == handler_type
+    if not matches or not any(box.kind == "edts" for box in children):
+        return None
+    edits = _one_box(path, children, "edts")
+    edit = _one_box(path, read_boxes(path, edits.payload_offset, edits.end), "elst")
+    return edit, _one_box(path, children, "tkhd"), _one_box(path, media_children, "mdhd")
+
+
+def _edit_duration(path: Path, payload: bytes) -> int:
+    if len(payload) < 8 or payload[:4] not in (b"\0" * 4, b"\1\0\0\0"):
+        raise MediaError(f"Unsupported audio edit list: {path}")
+    count = int.from_bytes(payload[4:8], "big")
+    entry_format = ">Qqhh" if payload[0] else ">Iihh"
+    size = struct.calcsize(entry_format)
+    if count not in (1, 2) or len(payload) != 8 + count * size:
+        raise MediaError(f"Unsupported audio edit list layout: {path}")
+    duration = 0
+    for position in range(count):
+        length, media_time, rate, fraction = struct.unpack_from(
+            entry_format, payload, 8 + position * size
+        )
+        empty = count == 2 and position == 0
+        if (rate, fraction) != (1, 0) or (media_time != -1 if empty else media_time < 0):
+            raise MediaError(f"Unsupported audio edit list timing: {path}")
+        duration += length
+    return duration
+
+
+def video_edit_duration(path: Path) -> float | None:
+    layout = mp4_layout(path)
+    if layout.fragmented:
+        return None
+    tracks = [
+        boxes
+        for track in direct_boxes(layout, "trak")
+        if (boxes := _track_edit_boxes(path, track, b"vide")) is not None
+    ]
+    if len(tracks) != 1:
+        return None
+    edit, header, _ = tracks[0]
+    payload = _box_payload(path, edit)
+    if payload[4:8] != b"\0\0\0\1":
+        return None
+    duration = _edit_duration(path, payload)
+    if not duration or duration != _timing_header(path, header)[1]:
+        return None
+    return duration / movie_timescale(path)
+
+
+def restore_audio_edit_lists(source: Path, target: Path) -> None:
+    """Restore copied audio edits without moving boxes or changing sample tables."""
+    source_layout, target_layout = mp4_layout(source), mp4_layout(target)
+    source_tracks, target_tracks = (
+        direct_boxes(source_layout, "trak"),
+        direct_boxes(target_layout, "trak"),
+    )
+    source_audio = [_track_edit_boxes(source, track) for track in source_tracks]
+    if not any(source_audio):
+        return
+    if source_layout.fragmented or target_layout.fragmented:
+        raise MediaError("Cannot restore copied audio edit lists in fragmented media.")
+    if len(source_tracks) != len(target_tracks) or movie_timescale(source) != movie_timescale(
+        target
+    ):
+        raise MediaError("Cannot restore copied audio edits: track layout or movie clock differs.")
+    writes: list[tuple[int, bytes]] = []
+    track_durations: list[int] = []
+    for source_boxes, target_track in zip(source_audio, target_tracks):
+        tkhd = _one_box(
+            target, read_boxes(target, target_track.payload_offset, target_track.end), "tkhd"
+        )
+        _, duration, offset, width = _timing_header(target, tkhd)
+        if source_boxes is not None:
+            target_boxes = _track_edit_boxes(target, target_track)
+            if target_boxes is None:
+                raise MediaError("Cannot restore copied audio edits: output edit list is missing.")
+            source_edit, _, source_media = source_boxes
+            target_edit, _, target_media = target_boxes
+            if _timing_header(source, source_media)[:2] != _timing_header(target, target_media)[:2]:
+                raise MediaError("Cannot restore copied audio edits: media timeline differs.")
+            payload = _box_payload(source, source_edit)
+            duration = _edit_duration(source, payload)
+            if len(payload) != target_edit.size - target_edit.header_size:
+                raise MediaError(
+                    "Cannot restore copied audio edits: output edit list size differs."
+                )
+            writes.append((target_edit.payload_offset, payload))
+            if duration >= 1 << (8 * width):
+                raise MediaError("Cannot restore copied audio edits: track duration overflows.")
+            writes.append((offset, duration.to_bytes(width, "big")))
+        track_durations.append(duration)
+    mvhd = _one_box(target, target_layout.moov_children, "mvhd")
+    _, _, offset, width = _timing_header(target, mvhd)
+    duration = max(track_durations)
+    if duration >= 1 << (8 * width):
+        raise MediaError("Cannot restore copied audio edits: movie duration overflows.")
+    writes.append((offset, duration.to_bytes(width, "big")))
+    with target.open("r+b") as stream:
+        for offset, data in writes:
+            stream.seek(offset)
+            stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def box_hash(path: Path, box: Box) -> str:
     digest = hashlib.sha256()
     remaining = box.size

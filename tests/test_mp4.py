@@ -9,6 +9,49 @@ from helpers import box
 
 import media.core as CORE
 import media.mp4 as MP4
+import media.video as VIDEO
+
+
+def timing_header(kind: bytes, scale: int, duration: int, version: int = 0) -> bytes:
+    payload = bytearray(100)
+    payload[0] = version
+    offset, width = (24, 8) if version else (16, 4)
+    if kind == b"tkhd":
+        offset += 4
+    else:
+        struct.pack_into(">I", payload, offset - 4, scale)
+    payload[offset : offset + width] = duration.to_bytes(width, "big")
+    return box(kind, payload)
+
+
+def audio_timing_file(
+    edits: tuple[tuple[int, int, int, int], ...],
+    *,
+    scale: int = 48000,
+    media_duration: int = 8192,
+    version: int = 0,
+    movie_scale: int = 48000,
+) -> bytes:
+    entry_format = ">Qqhh" if version else ">Iihh"
+    payload = struct.pack(">II", version << 24, len(edits)) + b"".join(
+        struct.pack(entry_format, *entry) for entry in edits
+    )
+    duration = sum(entry[0] for entry in edits)
+    track = box(
+        b"trak",
+        timing_header(b"tkhd", 0, duration, version)
+        + box(b"edts", box(b"elst", payload))
+        + box(
+            b"mdia",
+            timing_header(b"mdhd", scale, media_duration, version)
+            + box(b"hdlr", b"\0" * 8 + b"soun"),
+        ),
+    )
+    return (
+        box(b"ftyp")
+        + box(b"moov", timing_header(b"mvhd", movie_scale, duration, version) + track)
+        + box(b"mdat", b"unchanged samples")
+    )
 
 
 class BoxTests(unittest.TestCase):
@@ -51,3 +94,130 @@ class BoxTests(unittest.TestCase):
         path = self.write_mp4(struct.pack(">I4s", 100, b"free"))
         with self.assertRaises(CORE.MediaError):
             MP4.read_boxes(path)
+
+    def test_audio_edits_and_derived_durations_are_restored_without_moving_samples(self) -> None:
+        for version in (0, 1):
+            with self.subTest(version=version):
+                source_bytes = audio_timing_file(
+                    ((2163, -1, 1, 0), (6000, 2112, 1, 0)), version=version
+                )
+                source = self.write_mp4(source_bytes)
+                target = self.write_mp4(
+                    audio_timing_file(((51, -1, 1, 0), (8112, 0, 1, 0)), version=version)
+                )
+                # Generated header properties must stay with the output.
+                mvhd = MP4.direct_boxes(MP4.mp4_layout(target), "mvhd")[0]
+                with target.open("r+b") as stream:
+                    stream.seek(mvhd.payload_offset + 4)
+                    stream.write(b"TEST")
+                expected = bytearray(source_bytes)
+                expected[mvhd.payload_offset + 4 : mvhd.payload_offset + 8] = b"TEST"
+                before = MP4.mp4_layout(target)
+                MP4.restore_audio_edit_lists(source, target)
+                self.assertEqual(target.read_bytes(), expected)
+                self.assertEqual(source.read_bytes(), source_bytes)
+                self.assertEqual(MP4.mp4_layout(target), before)
+                self.assertEqual(MP4.movie_timescale(target), 48000)
+
+    def test_audio_edit_restoration_refuses_incompatible_timelines_before_writing(self) -> None:
+        source = self.write_mp4(audio_timing_file(((2163, -1, 1, 0), (6000, 2112, 1, 0))))
+        variants = (
+            audio_timing_file(((51, -1, 1, 0), (8112, 0, 1, 0)), scale=44100),
+            audio_timing_file(((51, -1, 1, 0), (8112, 0, 1, 0)), media_duration=8191),
+            audio_timing_file(((51, -1, 1, 0), (8112, 0, 1, 0)), movie_scale=1000),
+            audio_timing_file(((8163, 0, 1, 0),)),
+            audio_timing_file(((51, -1, 1, 0), (8112, 0, 1, 0)), version=1),
+        )
+        for content in variants:
+            with self.subTest(content=content):
+                target = self.write_mp4(content)
+                with self.assertRaises(CORE.MediaError):
+                    MP4.restore_audio_edit_lists(source, target)
+                self.assertEqual(target.read_bytes(), content)
+
+    def test_audio_edit_restoration_rejects_unsupported_edits(self) -> None:
+        target_bytes = audio_timing_file(((51, -1, 1, 0), (8112, 0, 1, 0)))
+        variants = (
+            ((2163, -1, 0, 0), (6000, 2112, 1, 0)),
+            ((2163, -1, 1, 0), (6000, -2, 1, 0)),
+            ((2163, 0, 1, 0), (6000, 2112, 1, 0)),
+            ((2163, -1, 1, 0), (6000, 2112, 1, 1)),
+            ((1, -1, 1, 0), (2, 0, 1, 0), (3, 0, 1, 0)),
+        )
+        for edits in variants:
+            with self.subTest(edits=edits):
+                source = self.write_mp4(audio_timing_file(edits))
+                target = self.write_mp4(target_bytes)
+                with self.assertRaises(CORE.MediaError):
+                    MP4.restore_audio_edit_lists(source, target)
+                self.assertEqual(target.read_bytes(), target_bytes)
+
+    def test_audio_edit_restoration_rejects_fragmented_media(self) -> None:
+        content = audio_timing_file(((2163, -1, 1, 0), (6000, 2112, 1, 0)))
+        source = self.write_mp4(content + box(b"moof"))
+        target = self.write_mp4(content)
+        with self.assertRaisesRegex(CORE.MediaError, "fragmented"):
+            MP4.restore_audio_edit_lists(source, target)
+        self.assertEqual(target.read_bytes(), content)
+
+    def test_movie_timescale_rejects_invalid_timing_headers(self) -> None:
+        for payload in (b"", b"\2" + b"\0" * 35, b"\0" * 16, b"\0" * 36):
+            with self.subTest(payload=payload):
+                source = self.write_mp4(box(b"moov", box(b"mvhd", payload)))
+                with self.assertRaises(CORE.MediaError):
+                    MP4.movie_timescale(source)
+
+    def test_video_edit_duration_requires_one_contiguous_consistent_edit(self) -> None:
+        content = audio_timing_file(((480000, 4000, 1, 0),)).replace(b"soun", b"vide")
+        path = self.write_mp4(content)
+        self.assertEqual(MP4.video_edit_duration(path), 10.0)
+        fragmented = self.write_mp4(content + box(b"moof"))
+        self.assertIsNone(MP4.video_edit_duration(fragmented))
+        delayed = self.write_mp4(
+            audio_timing_file(((2163, -1, 1, 0), (6000, 2112, 1, 0))).replace(b"soun", b"vide")
+        )
+        self.assertIsNone(MP4.video_edit_duration(delayed))
+        track = MP4.direct_boxes(MP4.mp4_layout(path), "trak")[0]
+        _, header, _ = MP4._track_edit_boxes(path, track, b"vide")
+        with path.open("r+b") as stream:
+            stream.seek(header.payload_offset + 20)
+            stream.write(struct.pack(">I", 479000))
+        self.assertIsNone(MP4.video_edit_duration(path))
+
+    def test_audio_edit_restoration_validates_all_tracks_before_writing(self) -> None:
+        source_bytes = audio_timing_file(((2163, -1, 1, 0), (6000, 2112, 1, 0)))
+        target_bytes = audio_timing_file(((51, -1, 1, 0), (8112, 0, 1, 0)))
+        paths = [self.write_mp4(content) for content in (source_bytes, target_bytes)]
+        for path in paths:
+            layout = MP4.mp4_layout(path)
+            movie = next(box for box in layout.top_level if box.kind == "moov")
+            track = MP4.direct_boxes(layout, "trak")[0]
+            content = path.read_bytes()
+            second_track = bytearray(content[track.offset : track.end])
+            if path == paths[1]:
+                _, _, mdhd = MP4._track_edit_boxes(path, track)
+                struct.pack_into(">I", second_track, mdhd.payload_offset - track.offset + 12, 44100)
+            movie_payload = content[movie.payload_offset : movie.end] + second_track
+            path.write_bytes(box(b"ftyp") + box(b"moov", movie_payload) + box(b"mdat"))
+        before = paths[1].read_bytes()
+        with self.assertRaises(CORE.MediaError):
+            MP4.restore_audio_edit_lists(*paths)
+        self.assertEqual(paths[1].read_bytes(), before)
+
+    def test_preservation_arguments_use_container_clocks(self) -> None:
+        source = self.write_mp4(audio_timing_file(((8163, 0, 1, 0),)))
+        common = ["-copyts", "-avoid_negative_ts", "disabled", "-movie_timescale", "48000"]
+        for bases, expected in (
+            (("1/600",), common + ["-video_track_timescale", "600"]),
+            (("1/600", "1/600"), common + ["-video_track_timescale", "600"]),
+            (("1/600", "1/90000"), common),
+        ):
+            with self.subTest(bases=bases):
+                data = {"streams": [{"codec_type": "video", "time_base": base} for base in bases]}
+                self.assertEqual(VIDEO.preservation_timing_arguments(source, data), expected)
+        for base in (None, "N/A", "0/600", "-1/600"):
+            with self.subTest(base=base):
+                with self.assertRaises(CORE.MediaError):
+                    VIDEO.preservation_timing_arguments(
+                        source, {"streams": [{"codec_type": "video", "time_base": base}]}
+                    )

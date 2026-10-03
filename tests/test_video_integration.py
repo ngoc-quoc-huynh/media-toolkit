@@ -20,6 +20,89 @@ import media.video as VIDEO
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is unavailable")
 class VideoIntegrationTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_mov_conversions_preserve_delayed_aac_priming_and_variable_video_timing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mov"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=60:duration=0.1",
+                    "-itsoffset",
+                    "0.0224",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=48000:duration=0.5",
+                    "-filter:v",
+                    "setpts=N/(60*TB)+if(gte(N\\,3)\\,0.1/TB\\,0),"
+                    "setparams=range=tv:colorspace=bt709:color_trc=bt709:color_primaries=bt709",
+                    "-fps_mode",
+                    "vfr",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-movie_timescale",
+                    "48000",
+                    "-video_track_timescale",
+                    "600",
+                    str(source),
+                ],
+                check=True,
+            )
+            # Model Apple's edit list: positive presentation delay combined
+            # with 2112 samples of AAC priming in the same copied track.
+            audio_track = MP4.direct_boxes(MP4.mp4_layout(source), "trak")[1]
+            edits = next(
+                child
+                for child in MP4.read_boxes(source, audio_track.payload_offset, audio_track.end)
+                if child.kind == "edts"
+            )
+            edit = MP4.read_boxes(source, edits.payload_offset, edits.end)[0]
+            with source.open("r+b") as stream:
+                stream.seek(edit.payload_offset)
+                version, count, delay, empty, rate, fraction, duration, start, _, _ = struct.unpack(
+                    ">IIIihhIihh", stream.read(32)
+                )
+                self.assertEqual(
+                    (version, count, empty, rate, fraction, start), (0, 2, -1, 1, 0, 0)
+                )
+                self.assertGreater(delay, 0)
+                stream.seek(edit.payload_offset + 8)
+                stream.write(
+                    struct.pack(">IihhIihh", delay + 2112, -1, 1, 0, duration - 2112, 2112, 1, 0)
+                )
+            pad_mp4(source)
+            source_bytes = source.read_bytes()
+            source_probe = VIDEO.probe(source)
+            source_packets = VIDEO.remux_packet_digests(source, (1,))
+            self.assertEqual(source_probe["streams"][0]["time_base"], "1/600")
+            self.assertGreater(float(source_probe["streams"][1]["start_time"]), 0.044)
+            for mode in ("remux", "hevc"):
+                for extension in (".mov", ".mp4"):
+                    with self.subTest(mode=mode, extension=extension):
+                        output = Path(temporary) / f"{mode}{extension}"
+                        OPERATIONS.transform(
+                            source, output, mode=mode, overrides=METADATA.Overrides(), force=False
+                        )
+                        output_probe = VIDEO.probe(output)
+                        self.assertEqual(output_probe["streams"][0]["time_base"], "1/600")
+                        self.assertEqual(VIDEO.remux_packet_digests(output, (1,)), source_packets)
+                        self.assertEqual(
+                            output_probe["streams"][1]["start_time"],
+                            source_probe["streams"][1]["start_time"],
+                        )
+                        self.assertEqual(source.read_bytes(), source_bytes)
+
     def test_streamed_frame_and_selected_packet_proofs_match_full_probe(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "sample.mp4"
