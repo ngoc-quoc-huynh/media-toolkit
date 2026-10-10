@@ -31,6 +31,7 @@ def audio_timing_file(
     media_duration: int = 8192,
     version: int = 0,
     movie_scale: int = 48000,
+    sample_timing: bytes = b"",
 ) -> bytes:
     entry_format = ">Qqhh" if version else ">Iihh"
     payload = struct.pack(">II", version << 24, len(edits)) + b"".join(
@@ -44,7 +45,8 @@ def audio_timing_file(
         + box(
             b"mdia",
             timing_header(b"mdhd", scale, media_duration, version)
-            + box(b"hdlr", b"\0" * 8 + b"soun"),
+            + box(b"hdlr", b"\0" * 8 + b"soun")
+            + (box(b"minf", box(b"stbl", sample_timing)) if sample_timing else b""),
         ),
     )
     return (
@@ -130,6 +132,59 @@ class BoxTests(unittest.TestCase):
         )
         for content in variants:
             with self.subTest(content=content):
+                target = self.write_mp4(content)
+                with self.assertRaises(CORE.MediaError):
+                    MP4.restore_audio_edit_lists(source, target)
+                self.assertEqual(target.read_bytes(), content)
+
+    def test_audio_edit_restoration_preserves_duration_header_with_identical_sample_timing(
+        self,
+    ) -> None:
+        timing = box(b"stts", struct.pack(">IIII", 0, 1, 8, 1024))
+        for version in (0, 1):
+            with self.subTest(version=version):
+                source_bytes = audio_timing_file(
+                    ((2163, -1, 1, 0), (6000, 2112, 1, 0)),
+                    media_duration=8262,
+                    sample_timing=timing,
+                    version=version,
+                )
+                source = self.write_mp4(source_bytes)
+                target = self.write_mp4(
+                    audio_timing_file(
+                        ((51, -1, 1, 0), (8112, 0, 1, 0)),
+                        media_duration=8192,
+                        sample_timing=timing,
+                        version=version,
+                    )
+                )
+                MP4.restore_audio_edit_lists(source, target)
+                self.assertEqual(target.read_bytes(), source_bytes)
+                self.assertEqual(source.read_bytes(), source_bytes)
+
+    def test_audio_duration_restoration_rejects_different_sample_timing_before_writing(
+        self,
+    ) -> None:
+        timing = box(b"stts", struct.pack(">IIII", 0, 1, 8, 1024))
+        source = self.write_mp4(
+            audio_timing_file(
+                ((2163, -1, 1, 0), (6000, 2112, 1, 0)),
+                media_duration=8262,
+                sample_timing=timing,
+            )
+        )
+        for target_timing in (
+            box(b"stts", struct.pack(">IIIIII", 0, 2, 4, 1000, 4, 1048)),
+            timing + box(b"ctts", struct.pack(">IIII", 0, 1, 8, 1)),
+            timing + timing,
+            b"",
+        ):
+            with self.subTest(target_timing=target_timing):
+                content = audio_timing_file(
+                    ((51, -1, 1, 0), (8112, 0, 1, 0)),
+                    media_duration=8192,
+                    sample_timing=target_timing,
+                )
                 target = self.write_mp4(content)
                 with self.assertRaises(CORE.MediaError):
                     MP4.restore_audio_edit_lists(source, target)

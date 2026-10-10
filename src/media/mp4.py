@@ -204,6 +204,18 @@ def video_edit_duration(path: Path) -> float | None:
     return duration / movie_timescale(path)
 
 
+def _sample_timing_hashes(path: Path, track: Box) -> tuple[str, str | None]:
+    media = _one_box(path, read_boxes(path, track.payload_offset, track.end), "mdia")
+    information = _one_box(path, read_boxes(path, media.payload_offset, media.end), "minf")
+    table = _one_box(path, read_boxes(path, information.payload_offset, information.end), "stbl")
+    children = read_boxes(path, table.payload_offset, table.end)
+    decode = _one_box(path, children, "stts")
+    composition = [box for box in children if box.kind == "ctts"]
+    if len(composition) > 1:
+        raise MediaError(f"Expected at most one ctts box: {path}")
+    return box_hash(path, decode), box_hash(path, composition[0]) if composition else None
+
+
 def restore_audio_edit_lists(source: Path, target: Path) -> None:
     """Restore copied audio edits without moving boxes or changing sample tables."""
     source_layout, target_layout = mp4_layout(source), mp4_layout(target)
@@ -222,7 +234,7 @@ def restore_audio_edit_lists(source: Path, target: Path) -> None:
         raise MediaError("Cannot restore copied audio edits: track layout or movie clock differs.")
     writes: list[tuple[int, bytes]] = []
     track_durations: list[int] = []
-    for source_boxes, target_track in zip(source_audio, target_tracks):
+    for source_boxes, source_track, target_track in zip(source_audio, source_tracks, target_tracks):
         tkhd = _one_box(
             target, read_boxes(target, target_track.payload_offset, target_track.end), "tkhd"
         )
@@ -233,8 +245,24 @@ def restore_audio_edit_lists(source: Path, target: Path) -> None:
                 raise MediaError("Cannot restore copied audio edits: output edit list is missing.")
             source_edit, _, source_media = source_boxes
             target_edit, _, target_media = target_boxes
-            if _timing_header(source, source_media)[:2] != _timing_header(target, target_media)[:2]:
+            source_scale, source_duration, _, _ = _timing_header(source, source_media)
+            target_scale, target_duration, media_offset, media_width = _timing_header(
+                target, target_media
+            )
+            if source_scale != target_scale:
                 raise MediaError("Cannot restore copied audio edits: media timeline differs.")
+            if source_duration != target_duration:
+                # Some cameras' mdhd durations differ from their sample-table
+                # totals. FFmpeg recalculates the header even for copied audio.
+                # Restore it only with exact decode/composition timing proof;
+                # the final verifier still checks packet payloads and timing.
+                if _sample_timing_hashes(source, source_track) != _sample_timing_hashes(
+                    target, target_track
+                ):
+                    raise MediaError("Cannot restore copied audio edits: media timeline differs.")
+                if source_duration >= 1 << (8 * media_width):
+                    raise MediaError("Cannot restore copied audio edits: media duration overflows.")
+                writes.append((media_offset, source_duration.to_bytes(media_width, "big")))
             payload = _box_payload(source, source_edit)
             duration = _edit_duration(source, payload)
             if len(payload) != target_edit.size - target_edit.header_size:

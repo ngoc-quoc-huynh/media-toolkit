@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from helpers import box
+
 import media.cli as cli
 import media.operations as operations
 import media.video as video
@@ -150,23 +152,121 @@ class DirectoryTransformTests(unittest.TestCase):
         self.assertIn("0 files created | 2 skipped", self.stdout.getvalue())
         self.assertNotIn("Publishing:", self.stderr.getvalue())
 
-    def test_hevc_batch_other_errors_still_abort_without_publication(self) -> None:
+    def test_hevc_batch_verification_failure_skips_only_failed_output(self) -> None:
         def prepare(source, target, **kwargs):
             if source == self.sources[1]:
                 raise MediaError("Input already uses HEVC; verification failed")
             return self.prepare(source, target, **kwargs)
 
-        with (
-            mock.patch.object(operations, "prepare_transform", side_effect=prepare),
-            self.assertRaisesRegex(MediaError, "verification failed"),
-        ):
+        with mock.patch.object(operations, "prepare_transform", side_effect=prepare):
             operations.transform_directory(
                 self.root,
                 mode="hevc",
                 overrides=Overrides(),
                 force=False,
             )
+        self.assertEqual((self.root / "hevc" / "a.mp4").read_bytes(), b"encoded")
+        self.assertFalse((self.root / "hevc" / "b.MOV").exists())
+        self.assertIn("verification failed", self.stderr.getvalue())
+        self.assertIn("1 files created | 1 skipped | 1 failures", self.stdout.getvalue())
+
+    def test_both_batches_continue_after_media_and_io_failures_and_clean_temporaries(self) -> None:
+        for mode in ("hevc", "remux"):
+            for error in (MediaError("timeline differs"), OSError("media unreadable")):
+                with self.subTest(mode=mode, error=error):
+
+                    def transform(source, temporary, **kwargs):
+                        temporary.write_bytes(b"encoded")
+                        if source == self.sources[0]:
+                            raise error
+                        return None
+
+                    with (
+                        mock.patch.object(operations, "mp4_layout", return_value=None),
+                        mock.patch.object(operations, "ffmpeg_transform", side_effect=transform),
+                        mock.patch.object(operations, "verify_files"),
+                    ):
+                        operations.transform_directory(
+                            self.root,
+                            mode=mode,
+                            overrides=Overrides(),
+                            force=True,
+                        )
+                    output = self.root / mode
+                    self.assertEqual(list(output.iterdir()), [output / "b.MOV"])
+                    self.assertEqual((output / "b.MOV").read_bytes(), b"encoded")
+                    self.assertEqual(self.sources[0].read_bytes(), b"source video")
+                    self.assertIn(str(error), self.stderr.getvalue())
+                    self.assertIn(
+                        "1 files created | 1 skipped | 1 failures", self.stdout.getvalue()
+                    )
+
+    def test_preparation_interruption_is_not_skipped(self) -> None:
+        with (
+            mock.patch.object(operations, "prepare_transform", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.run_directory()
         self.assertEqual(sorted(self.root.iterdir()), self.sources)
+
+    def test_failed_temporary_cleanup_aborts_instead_of_skipping(self) -> None:
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path.name.startswith(".a.media-"):
+                raise PermissionError("cleanup denied")
+            return real_unlink(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(operations, "mp4_layout", return_value=None),
+            mock.patch.object(operations, "ffmpeg_transform", side_effect=MediaError("failed")),
+            mock.patch.object(Path, "unlink", new=unlink),
+            self.assertRaisesRegex(MediaError, "Could not remove failed transform output"),
+        ):
+            self.run_directory()
+        output = self.root / "remux"
+        temporaries = list(output.glob(".a.media-*"))
+        self.assertEqual(len(temporaries), 1)
+        self.assertFalse((output / "a.mp4").exists())
+        self.assertFalse((output / "b.MOV").exists())
+        self.assertNotIn("Summary:", self.stdout.getvalue())
+        for temporary in temporaries:
+            temporary.unlink()
+
+    def test_single_file_transform_failure_is_still_an_error(self) -> None:
+        with (
+            mock.patch.object(operations, "mp4_layout", return_value=None),
+            mock.patch.object(operations, "ffmpeg_transform", side_effect=MediaError("failed")),
+            self.assertRaisesRegex(MediaError, "failed"),
+        ):
+            operations.transform(
+                self.sources[0],
+                self.root / "out.mp4",
+                mode="hevc",
+                overrides=Overrides(),
+                force=False,
+            )
+        self.assertEqual(sorted(self.root.iterdir()), self.sources)
+
+    def test_remux_rotation_probe_failure_skips_only_that_file(self) -> None:
+        def probe(path):
+            if path == self.sources[0]:
+                raise MediaError("unreadable video timing")
+            return {"streams": [{"codec_type": "video"}]}
+
+        def transform(source, temporary, **kwargs):
+            temporary.write_bytes(b"encoded")
+            return None
+
+        with (
+            mock.patch.object(operations, "probe", side_effect=probe),
+            mock.patch.object(operations, "mp4_layout", return_value=None),
+            mock.patch.object(operations, "ffmpeg_transform", side_effect=transform),
+            mock.patch.object(operations, "verify_files"),
+        ):
+            self.run_directory(rotation=0)
+        self.assertEqual(list((self.root / "remux").iterdir()), [self.root / "remux" / "b.MOV"])
+        self.assertIn("unreadable video timing", self.stderr.getvalue())
 
     def test_empty_selection_is_an_error(self) -> None:
         for source in self.sources:
@@ -174,6 +274,67 @@ class DirectoryTransformTests(unittest.TestCase):
         with self.assertRaisesRegex(MediaError, "No supported"):
             self.run_directory()
         self.assertFalse((self.root / "remux").exists())
+
+    def test_invalid_resolution_limit_is_not_skipped_as_a_file_failure(self) -> None:
+        with self.assertRaisesRegex(MediaError, "at least 2"):
+            cli.main(["hevc", str(self.root), "--maxlongedge", "1"])
+        self.assertFalse((self.root / "hevc").exists())
+
+    def test_remux_batch_skips_already_faststart_inputs(self) -> None:
+        content = box(b"ftyp") + box(b"moov", box(b"mvhd")) + box(b"mdat")
+        for source in self.sources:
+            source.write_bytes(content)
+        self.run_directory()
+        self.assertEqual(list((self.root / "remux").iterdir()), [])
+        self.assertIn("0 files created | 2 skipped", self.stdout.getvalue())
+        self.assertIn("already faststart", self.stderr.getvalue())
+        self.assertNotIn("Publishing:", self.stderr.getvalue())
+        for source in self.sources:
+            self.assertEqual(source.read_bytes(), content)
+
+    def test_remux_batch_keeps_processing_non_faststart_inputs_and_requested_edits(self) -> None:
+        for overrides, rotation, created in (
+            (Overrides(), None, 1),
+            (Overrides(gps="51.5,12.25"), None, 2),
+            (Overrides(), 0, 2),
+        ):
+            with self.subTest(overrides=overrides, rotation=rotation):
+                for source in self.sources:
+                    atoms = [box(b"moov", box(b"mvhd")), box(b"mdat")]
+                    if source == self.sources[1]:
+                        atoms.reverse()
+                    source.write_bytes(box(b"ftyp") + b"".join(atoms))
+
+                def transform(source, temporary, **kwargs):
+                    temporary.write_bytes(b"transformed")
+                    return None
+
+                with (
+                    mock.patch.object(
+                        operations, "copy_transform_without_ffmpeg", return_value=False
+                    ),
+                    mock.patch.object(operations, "ffmpeg_transform", side_effect=transform),
+                    mock.patch.object(operations, "verify_files"),
+                    mock.patch.object(
+                        operations, "probe", return_value={"streams": [{"codec_type": "video"}]}
+                    ),
+                    mock.patch.object(operations, "validated_stream_rotation"),
+                    mock.patch.object(operations, "validate_display_matrix"),
+                ):
+                    operations.transform_directory(
+                        self.root,
+                        mode="remux",
+                        overrides=overrides,
+                        force=True,
+                        rotation=rotation,
+                    )
+                outputs = list((self.root / "remux").iterdir())
+                self.assertEqual(len(outputs), created)
+                for output in outputs:
+                    self.assertEqual(output.read_bytes(), b"transformed")
+                self.assertIn(
+                    f"{created} files created | {2 - created} skipped", self.stdout.getvalue()
+                )
 
     def test_output_directory_rejects_symlinks_and_regular_files(self) -> None:
         for mode in ("remux", "hevc"):
@@ -203,22 +364,22 @@ class DirectoryTransformTests(unittest.TestCase):
         output.mkdir()
         with (
             mock.patch.object(operations, "prepare_transform", side_effect=MediaError("failed")),
-            self.assertRaisesRegex(MediaError, "failed"),
         ):
             self.run_directory()
         self.assertTrue(output.is_dir())
         self.assertEqual(list(output.iterdir()), [])
+        self.assertIn("0 files created | 2 skipped | 2 failures", self.stdout.getvalue())
 
     def test_new_output_directory_preserves_unrelated_file_on_failure(self) -> None:
         output = self.root / "remux" / "unrelated.txt"
 
         def prepare(*args, **kwargs):
             output.write_bytes(b"unrelated")
-            raise MediaError("failed")
+            raise RuntimeError("failed")
 
         with (
             mock.patch.object(operations, "prepare_transform", side_effect=prepare),
-            self.assertRaisesRegex(MediaError, "failed"),
+            self.assertRaisesRegex(RuntimeError, "failed"),
         ):
             self.run_directory()
         self.assertEqual(output.read_bytes(), b"unrelated")
@@ -230,11 +391,11 @@ class DirectoryTransformTests(unittest.TestCase):
         def prepare(*args, **kwargs):
             output.rename(moved)
             output.mkdir()
-            raise MediaError("failed")
+            raise RuntimeError("failed")
 
         with (
             mock.patch.object(operations, "prepare_transform", side_effect=prepare),
-            self.assertRaisesRegex(MediaError, "failed"),
+            self.assertRaisesRegex(RuntimeError, "failed"),
         ):
             self.run_directory()
         self.assertTrue(output.is_dir())
@@ -263,15 +424,15 @@ class DirectoryTransformTests(unittest.TestCase):
                 )
             output.unlink()
 
-    def test_preparation_failure_leaves_no_outputs_or_temporaries(self) -> None:
+    def test_unexpected_preparation_failure_leaves_no_outputs_or_temporaries(self) -> None:
         def prepare(source, target, **kwargs):
             if source.name == "b.MOV":
-                raise MediaError("verification failed")
+                raise RuntimeError("unexpected failure")
             return self.prepare(source, target, **kwargs)
 
         with (
             mock.patch.object(operations, "prepare_transform", side_effect=prepare),
-            self.assertRaisesRegex(MediaError, "verification failed"),
+            self.assertRaisesRegex(RuntimeError, "unexpected failure"),
         ):
             self.run_directory()
         self.assertEqual(sorted(self.root.iterdir()), self.sources)
