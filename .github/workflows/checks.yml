@@ -37,7 +37,7 @@ jobs:
       - name: Install project tools
         uses: jdx/mise-action@2d8d4cafcbd33be2ea37d2b6f5ad595363d1f1ca # v5
         with:
-          install_args: "python uv ffmpeg ruff"
+          install_args: "python uv ffmpeg ruff http:qt-faststart"
           cache: true
 
       - name: Install media tools
@@ -58,6 +58,7 @@ jobs:
         run: |
           command -v ffmpeg
           command -v ffprobe
+          command -v qt-faststart
           command -v ruff
           command -v exiftool
           command -v mp4extract

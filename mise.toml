@@ -11,3 +11,14 @@ ffmpeg = "9.0.1"
 python = "3.15.0"
 ruff = "0.17.0"
 uv = "0.13.0"
+
+[tools."http:qt-faststart"]
+version = "9.0.1"
+url = "https://ffmpeg.org/releases/ffmpeg-{{ version }}.tar.xz"
+checksum = "sha256:cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635"
+strip_components = 1
+bin_path = "bin"
+postinstall = '''
+mkdir -p "$MISE_TOOL_INSTALL_PATH/bin"
+cc -O2 "$MISE_TOOL_INSTALL_PATH/tools/qt-faststart.c" -o "$MISE_TOOL_INSTALL_PATH/bin/qt-faststart"
+'''
