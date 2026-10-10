@@ -131,7 +131,12 @@ Set `MEDIA_XIAOMI_FIXTURE` to a Xiaomi MP4 to include the opt-in preservation in
 
 ### Commit messages
 
-Use [Conventional Commits](AGENTS.md#working-style). Enable the local commit-message hook in each clone:
+Use Conventional Commits (`type: summary` or `type(scope): summary`) with a short
+imperative summary. Scope by service or concern when useful; use `chore(deps)` for
+routine upgrades. Mark breaking changes with `!` and a `BREAKING CHANGE:` footer
+explaining the migration.
+
+Enable the local commit-message hook in each clone:
 
 ```shell
 git config --local core.hooksPath .githooks

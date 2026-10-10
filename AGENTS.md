@@ -1,64 +1,42 @@
-# Media Repo Instructions
+# Media instructions
 
-## Goal
+## Execution and safety
 
-Maintain a safe command-line tool for personal photo and video archives. Priorities: metadata preservation, correctness,
-security, simplicity, and efficient processing.
+- Keep work within this repository; preserve unrelated changes and user media.
+- Proceed with clear requests; ask only when unresolved ambiguity affects scope, safety, or product policy.
+- Require approval for dependency additions, breaking changes, destructive actions, commits, pushes, publishing, or deployment.
+- Fail closed unless unrequested metadata, GPS representation, compatible streams, chapters, timing, dimensions,
+  orientation, color signaling, and Xiaomi data are preserved and verified.
+- Prepare media-content changes in sibling temporary files; verify before atomic publication and retain batch rollback.
+- Reject symlink targets, source/output aliases, media-kind mismatches, changed replacement targets, and collisions.
+  Require `--force` for existing transform outputs and exclusive publication for new outputs.
+- Keep HEVC fixed at x265 `slow`, CRF 20, 4:2:0 10-bit, and `hvc1`; accept no arbitrary FFmpeg options.
+  Re-encode already-HEVC inputs only when a requested resolution limit actually downscales them; never upscale.
+  Refuse HDR/Dolby Vision, interlacing, alpha, multiple video streams, malformed rotation, and chroma or bit-depth loss.
+  Publish HEVC only if the verified output is smaller than the source.
+- Restore only direct `moov/udta` and `moov/meta` Xiaomi atoms; never replace `moov`.
+  Verify exact restoration except changes required by requested metadata edits.
+- Prefer inline commands. Allow self-cleaning temporary resources for media operations and synthetic tests.
+  Ask before other temporary files or directories and remove them afterward.
+- Keep secrets, personal media, generated artifacts, IDE files, and ExifTool backups out of Git.
 
-## Scope
+## Architecture
 
-- Python 3.14 or newer provides the `media` CLI and uses only the standard library at runtime.
-- FFmpeg and FFprobe own video probing, remuxing, and HEVC encoding. ExifTool owns standard metadata operations.
-- Bento4 `mp4extract` and `mp4edit` own exact Xiaomi/Android MP4 atom restoration.
-- Supported images are HEIC, JPEG, PNG, and WebP. Supported videos are M4V, MOV, and MP4.
-- FFmpeg transformations are video-only. `remux` copies streams; `hevc` uses the fixed x265 preset.
-- The project installs only the `media` command. Do not add a separate `exif` entry point.
+- Keep runtime Python dependencies empty and install only the `media` command.
+- Use FFmpeg/FFprobe for video probing/transforms, ExifTool for metadata, and Bento4 for Xiaomi atom restoration.
+- Keep FFmpeg transformations video-only; remux by copying streams.
+- Keep generated media/container properties output-owned; metadata copy must retain target image geometry.
 
-## Rules
+## Repository-wide checks
 
-- Preserve unrelated working-tree changes and user media. Never modify the separate workstation or homelab repositories.
-- Fail closed when metadata, stream layout, timing, dimensions, orientation, color signaling, or Xiaomi atoms cannot be
-  preserved and verified.
-- Keep writes atomic: prepare a sibling temporary file, verify it, then replace the target. Preserve directory-edit
-  rollback.
-- Reject symbolic-link targets, source/output aliases, unsafe replacement, and media-kind mismatches.
-- Keep the HEVC policy fixed at x265 `slow`, CRF 20, 4:2:0 10-bit, and `hvc1`. Do not accept arbitrary FFmpeg options.
-- Preserve compatible non-video streams, chapters, timestamps, capture metadata, and source GPS representation.
-- Refuse HEVC re-encoding, HDR/Dolby Vision, alpha video, multiple video streams, malformed rotation, and pixel-format
-  conversions that would discard chroma resolution or more than 10 bits of precision.
-- Restore only direct `moov/udta` and `moov/meta` Xiaomi atoms. Never replace the complete `moov` atom.
-- Keep generated codec, dimensions, bitrate, sample tables, offsets, and container-owned properties with the output.
-- Keep secrets, personal media, generated builds, egg-info, IDE files, and ExifTool backup files out of Git.
-- Do not add runtime Python dependencies without a clear requirement and user approval.
+- Add focused synthetic regressions for behavior changes, especially preservation and path safety.
+- Keep personal Xiaomi tests opt-in through `MEDIA_XIAOMI_FIXTURE`; never copy the fixture into this repository.
+- Use tools pinned in `mise.toml`. Before handing off implementation changes, run
+  `PYTHONWARNINGS=error mise exec -- make check` and review the diff.
 
-## Working Style
+## Documentation and handoff
 
-- Inspect current code, tests, and documentation before changing behavior.
-- Make small, focused changes. Avoid broad refactors unless requested.
-- Do not create temporary files or directories. Use inline commands
-  (pipes, heredocs, `python -c`) instead. If a temporary file or directory
-  is unavoidable, ask first and remove it when finished.
-- When committing, use Conventional Commits (`type: summary` or `type(scope): summary`)
-  with a short imperative summary. Scope by service or concern when useful. Use `chore(deps)` for routine upgrades.
-  Mark breaking changes with `!` and a `BREAKING CHANGE:` footer explaining the migration.
-- Keep public commands concise and scriptable. Update `README.md` and `--help` when an interface changes.
-- Add regression coverage for every preservation or path-safety fix. Use synthetic files in temporary directories.
-- Keep real Xiaomi media opt-in through `MEDIA_XIAOMI_FIXTURE`; never commit or copy a personal fixture into the
-  repository.
-- Run `PYTHONWARNINGS=error make check` before handoff. Report the skipped Xiaomi fixture separately.
-- Use the versions in `mise.toml`; prefix commands with `mise exec --` when the tools are not already active.
-- Keep commits small, focused, signed, and independently understandable. Do not push unless explicitly requested.
-- Keep `AGENTS.md` and `README.md` minimal. Put detailed behavior in tests and clear code rather than long prose.
-- Distinguish synthetic validation from proof against a real Xiaomi fixture or user media.
-
-## Response Format
-
-For implementation handoffs, use:
-
-- **Plan**
-- **Changes**
-- **Verification**
-- **Commit**
-- **Remaining limits**
-
-Keep outputs concise and copy/paste ready. Include checks that could not run and state whether any output was published.
+- Update `README.md` and CLI help when the public interface changes.
+- When authorized, make small, signed commits following README's commit-message policy.
+- Report changes, checks run, failures/skips, remaining limits, and publication status.
+  Distinguish synthetic coverage from real Xiaomi fixture validation; report the fixture skip separately.
