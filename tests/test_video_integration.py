@@ -21,6 +21,69 @@ import media.video as VIDEO
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is unavailable")
 class VideoIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_directory_transforms_preserve_synthetic_videos_and_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "a.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=s=64x48:r=10:d=0.5",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=0.5",
+                    "-vf",
+                    "setparams=range=tv:colorspace=bt709:color_trc=bt709:color_primaries=bt709",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    str(source),
+                ],
+                check=True,
+            )
+            pad_mp4(source)
+            second = root / "b.mp4"
+            shutil.copy2(source, second)
+            originals = {path: path.read_bytes() for path in (source, second)}
+            packets = VIDEO.remux_packet_digests(source, (0, 1))
+            for mode in ("remux", "hevc"):
+                with self.subTest(mode=mode):
+                    overrides = METADATA.Overrides(date="2026-08-19 14:05")
+                    OPERATIONS.transform_directory(
+                        root, mode=mode, overrides=overrides, force=False
+                    )
+                    for path, original in originals.items():
+                        output = path.with_name(f"{path.stem}_{mode}.mp4")
+                        self.assertEqual(path.read_bytes(), original)
+                        self.assertEqual(
+                            VIDEO.compare_metadata(
+                                path,
+                                output,
+                                overrides,
+                                mode,
+                                expected_dimensions=(64, 48) if mode == "hevc" else None,
+                            ),
+                            [],
+                        )
+                        if mode == "remux":
+                            self.assertEqual(VIDEO.remux_packet_digests(output, (0, 1)), packets)
+                        else:
+                            self.assertLess(output.stat().st_size, path.stat().st_size)
+                            self.assertEqual(
+                                VIDEO.probe(output)["streams"][0]["codec_name"], "hevc"
+                            )
+            self.assertFalse(list(root.glob(".*.media-*")))
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_mov_conversions_preserve_delayed_aac_priming_and_variable_video_timing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mov"

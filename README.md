@@ -28,8 +28,8 @@ make install
 | Edit metadata             | `media [FILE] [-g LAT,LON] [-d DATE] [-t TAG]... [-x TAG]... [-T TAG]... [-C] [-m append\|replace]` |
 | Rotate an image           | `media IMAGE -r\|--rotate 0\|-90\|90\|180`                                                          |
 | Copy metadata             | `media -c SOURCE TARGET` or `media metadatacopy SOURCE TARGET`                                      |
-| Remux without re-encoding | `media remux INPUT [OUTPUT] [-r\|--rotate 0\|-90\|90\|180] [--force]`                               |
-| Convert video to HEVC     | `media hevc INPUT [OUTPUT] [-r source\|1080p] [--force]`                                            |
+| Remux without re-encoding | `media remux [FILE_OR_DIRECTORY] [OUTPUT] [-r\|--rotate 0\|-90\|90\|180] [--force]`                 |
+| Convert video to HEVC     | `media hevc [FILE_OR_DIRECTORY] [OUTPUT] [-r source\|1080p] [--force]`                              |
 | Verify an output          | `media verify SOURCE OUTPUT [--mode MODE] [--rotate 0\|-90\|90\|180]`                               |
 
 Run `media --help` or `media COMMAND --help` for complete options.
@@ -60,13 +60,26 @@ media remux input.mp4
 media remux input.mp4 output.mp4
 media remux input.mp4 output.mp4 -r -90
 media remux input.mp4 output.mp4 -r 0
+media remux
+media remux videos/
 media hevc input.mov -r 1080p
 media hevc input.mp4 output.mp4 -r 1080p
+media hevc -r 1080p
+media hevc videos/ -r 1080p
 ```
 
 For `hevc` and `remux`, omitting `OUTPUT` creates a file beside the input, with `_hevc` or `_remux`
 before its unchanged extension: `input.mov` becomes `input_hevc.mov` or `input_remux.mov`.
 An explicit output path takes precedence. Existing outputs require `--force`; collisions are not numbered automatically.
+
+Both commands also accept a directory; omitting the input uses the current directory. Directory scans process supported
+videos (`.mp4`, `.mov`, `.m4v`) in sorted order, without recursing, and skip symlinks and filenames whose stems end in
+`_hevc` or `_remux` (case-insensitive). Outputs are created beside each input; `OUTPUT` is only accepted for a file input.
+Resolution, rotation, metadata, and `--force` options apply to every selected video. Paths and collisions are checked
+before processing; all outputs are prepared and verified before publication, with rollback if publication fails.
+An empty selection or any transform/verification failure fails the batch, including already-HEVC inputs that would
+not downscale and HEVC outputs that are not smaller. Successful multi-file batches report output paths, a count,
+and elapsed time. Explicit file inputs can still process filenames ending in `_hevc` or `_remux`.
 
 `-t` and `-x` may be combined. Neither `-T` nor `-C` may be combined with another tag option. The existing
 `-m replace -t TAG` form is equivalent to `-T TAG`.
