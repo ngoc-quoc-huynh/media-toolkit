@@ -9,5 +9,5 @@ locked = true
 [tools]
 ffmpeg = "9.0.1"
 python = "3.14.8"
-ruff = "0.16.10"
+ruff = "0.17.0"
 uv = "0.12.24"
