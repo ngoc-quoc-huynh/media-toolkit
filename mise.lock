@@ -1112,6 +1112,22 @@ conda_deps = [
     "zstd-1.5.7-hf451053_7",
 ]
 
+[[tools."http:qt-faststart"]]
+version = "9.0.1"
+backend = "http:qt-faststart"
+specifiers = ["9.0.1"]
+
+[tools."http:qt-faststart".options]
+strip_components = "1"
+
+[tools."http:qt-faststart"."platforms.linux-x64"]
+checksum = "sha256:cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635"
+url = "https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz"
+
+[tools."http:qt-faststart"."platforms.macos-arm64"]
+checksum = "sha256:cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635"
+url = "https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz"
+
 [[tools.python]]
 version = "3.15.0"
 backend = "core:python"

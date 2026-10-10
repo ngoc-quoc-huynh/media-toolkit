@@ -5,7 +5,8 @@ metadata and Xiaomi/Android MP4 atoms, verifies every result, and publishes chan
 
 ## Prerequisites
 
-- Project tool versions from `mise.toml` (Python, uv, FFmpeg, and FFprobe).
+- Project tool versions from `mise.toml` (Python, uv, FFmpeg, FFprobe, and qt-faststart).
+- A C compiler (`cc`) to build qt-faststart from the official FFmpeg source archive during `mise install`.
 - ExifTool.
 - Bento4 `mp4extract` and `mp4edit` for Xiaomi/Android MP4 metadata.
 
