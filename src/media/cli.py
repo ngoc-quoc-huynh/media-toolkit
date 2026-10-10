@@ -121,7 +121,14 @@ def build_parser() -> argparse.ArgumentParser:
     item = commands.add_parser("metadatacopy")
     item.add_argument("source")
     item.add_argument("target")
-    item = commands.add_parser("remux")
+    item = commands.add_parser(
+        "remux",
+        description=(
+            "Remux videos without re-encoding. Directory batches skip already-faststart videos "
+            "unless metadata or rotation changes are requested. Per-file conversion and verification "
+            "failures are reported and skipped."
+        ),
+    )
     item.add_argument(
         "input",
         nargs="?",
@@ -145,7 +152,8 @@ def build_parser() -> argparse.ArgumentParser:
         "hevc",
         description=(
             "Convert progressive video to HEVC; missing field order is verified by decoding every frame. "
-            "Directory batches skip already-HEVC videos that need no downscaling."
+            "Directory batches skip already-HEVC videos that need no downscaling. "
+            "Per-file conversion and verification failures are reported and skipped."
         ),
     )
     item.add_argument(

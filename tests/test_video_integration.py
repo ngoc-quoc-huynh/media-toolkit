@@ -21,6 +21,59 @@ import media.video as VIDEO
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is unavailable")
 class VideoIntegrationTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    def test_conversions_preserve_audio_duration_header_beyond_sample_table_total(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.mov"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=10:duration=0.5",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=48000:duration=0.5",
+                    "-vf",
+                    "setparams=range=tv:colorspace=bt709:color_trc=bt709:color_primaries=bt709",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    str(source),
+                ],
+                check=True,
+            )
+            track = MP4.direct_boxes(MP4.mp4_layout(source), "trak")[1]
+            _, _, media = MP4._track_edit_boxes(source, track)
+            scale, duration, offset, width = MP4._timing_header(source, media)
+            with source.open("r+b") as stream:
+                stream.seek(offset)
+                stream.write((duration + 70).to_bytes(width, "big"))
+            pad_mp4(source)
+            original = source.read_bytes()
+            packets = VIDEO.remux_packet_digests(source, (1,))
+            for mode in ("hevc", "remux"):
+                with self.subTest(mode=mode):
+                    target = Path(directory) / f"{mode}.mp4"
+                    OPERATIONS.transform(
+                        source, target, mode=mode, overrides=METADATA.Overrides(), force=False
+                    )
+                    target_track = MP4.direct_boxes(MP4.mp4_layout(target), "trak")[1]
+                    _, _, target_media = MP4._track_edit_boxes(target, target_track)
+                    self.assertEqual(
+                        MP4._timing_header(target, target_media)[:2], (scale, duration + 70)
+                    )
+                    self.assertEqual(VIDEO.remux_packet_digests(target, (1,)), packets)
+                    self.assertEqual(source.read_bytes(), original)
+
+    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_directory_transforms_preserve_synthetic_videos_and_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -53,6 +106,8 @@ class VideoIntegrationTests(unittest.TestCase):
             pad_mp4(source)
             second = root / "b.mp4"
             shutil.copy2(source, second)
+            invalid = root / "broken.mp4"
+            invalid.write_bytes(b"invalid media")
             originals = {path: path.read_bytes() for path in (source, second)}
             packets = VIDEO.remux_packet_digests(source, (0, 1))
             for mode in ("remux", "hevc"):
@@ -61,6 +116,8 @@ class VideoIntegrationTests(unittest.TestCase):
                     OPERATIONS.transform_directory(
                         root, mode=mode, overrides=overrides, force=False
                     )
+                    self.assertFalse((root / mode / invalid.name).exists())
+                    self.assertEqual(invalid.read_bytes(), b"invalid media")
                     for path, original in originals.items():
                         output = root / mode / path.name
                         self.assertEqual(path.read_bytes(), original)
@@ -282,7 +339,7 @@ class VideoIntegrationTests(unittest.TestCase):
                 VIDEO.remux_packet_digests(output, VIDEO.stream_indexes(output_probe)),
             )
 
-    def test_already_faststart_remux_is_byte_identical(self) -> None:
+    def test_already_faststart_remux_copies_file_and_skips_directory(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
             output = Path(temporary) / "output.mp4"
@@ -313,6 +370,13 @@ class VideoIntegrationTests(unittest.TestCase):
                 source, output, mode="remux", overrides=METADATA.Overrides(), force=False
             )
             self.assertEqual(source.read_bytes(), output.read_bytes())
+            original = source.read_bytes()
+            OPERATIONS.transform_directory(
+                source.parent, mode="remux", overrides=METADATA.Overrides(), force=False
+            )
+            self.assertEqual(list((source.parent / "remux").iterdir()), [])
+            self.assertEqual(source.read_bytes(), original)
+            self.assertEqual(output.read_bytes(), original)
 
     @unittest.skipUnless(
         shutil.which("qt-faststart") and shutil.which("exiftool"),

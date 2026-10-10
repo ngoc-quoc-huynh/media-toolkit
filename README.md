@@ -80,11 +80,17 @@ videos (`.mp4`, `.mov`, `.m4v`) in sorted order, without recursing, and skip sym
 with their original filenames; `OUTPUT` is only accepted for a file input.
 Resolution, rotation, metadata, and `--force` options apply to every selected video. Paths and collisions are checked
 before processing; all outputs are prepared and verified before publication, with rollback if publication fails.
+Remux batches skip already-faststart inputs when no metadata or rotation changes are requested.
+Explicit remux file inputs still create a byte-identical copy in that case.
 HEVC batches skip already-HEVC inputs that would not downscale, leaving those files unchanged (including any
 requested metadata edits). Skips are reported individually and counted in the summary; a batch where every input
 is skipped succeeds. Explicit HEVC file inputs still reject unnecessary re-encoding.
-An empty selection or any other transform/verification failure fails the batch, including HEVC outputs that are
-not smaller. Successful multi-file batches report output paths, counts, and elapsed time.
+Both batches also skip per-file conversion, verification, and I/O failures, including HEVC outputs that are not
+smaller. Failed temporary outputs are removed; the original and any existing output remain unchanged. Each failure
+reports its filename and reason, and the summary includes the failure count within the skipped count.
+A completed batch returns success even if every file is skipped or fails. Empty selections, invalid options,
+path/collision checks, cleanup failures, interruptions, unexpected program errors, and publication failures still
+abort the batch. Successful multi-file batches report output paths, counts, and elapsed time.
 Explicit file inputs can still process filenames ending in `_hevc` or `_remux`.
 
 `-t` and `-x` may be combined. Neither `-T` nor `-C` may be combined with another tag option. The existing
@@ -130,6 +136,7 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
 - Videos preserve streams, chapters, timing, orientation, color signaling, capture metadata, and Xiaomi atoms.
 - FFmpeg conversions retain source container clocks and copied audio edits, including AAC priming. HEVC presentation
   spans are verified against container edits when frame reordering changes reported decode durations.
+  Camera audio duration headers are restored only when decode and composition sample timing tables match exactly.
 - Plain MP4-to-MP4 remuxes use FFmpeg's `qt-faststart` when available to relocate container metadata without rewriting
   packets.
 - Remux `--rotate` sets display rotation metadata without re-encoding. Positive degrees rotate counter-clockwise;

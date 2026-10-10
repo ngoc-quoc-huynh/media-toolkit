@@ -373,12 +373,6 @@ def validate_transform_request(
     validate_remux_rotation(rotation)
     if rotation is not None and mode != "remux":
         raise MediaError("--rotate is only supported by remux.")
-    if rotation is not None:
-        source_videos = video_streams(probe(source))
-        if len(source_videos) != 1:
-            raise MediaError("--rotate requires exactly one video stream.")
-        validated_stream_rotation(source_videos[0])
-        validate_display_matrix(source_videos[0])
     return source, target
 
 
@@ -486,6 +480,14 @@ def ffmpeg_transform(
     return expected_dimensions
 
 
+class AlreadyFaststartError(MediaError):
+    """A remux input already satisfies the requested container layout."""
+
+
+class TransformCleanupError(MediaError):
+    """A failed transform's temporary output could not be removed."""
+
+
 def prepare_transform(
     source: Path,
     target: OutputTarget,
@@ -494,12 +496,29 @@ def prepare_transform(
     overrides: Overrides,
     max_long_edge: int | None = None,
     rotation: int | None = None,
+    skip_unchanged_remux: bool = False,
 ) -> PreparedTransform:
     source_identity = file_identity(source)
     output = target.path
     temporary = temporary_output(output)
     try:
+        if rotation is not None:
+            source_videos = video_streams(probe(source))
+            if len(source_videos) != 1:
+                raise MediaError("--rotate requires exactly one video stream.")
+            validated_stream_rotation(source_videos[0])
+            validate_display_matrix(source_videos[0])
         layout = mp4_layout(source) if source.suffix.lower() in VIDEO_EXTENSIONS else None
+        if (
+            skip_unchanged_remux
+            and mode == "remux"
+            and rotation is None
+            and not overrides.requested
+            and layout is not None
+            and layout.faststart is True
+            and source.suffix.lower() == output.suffix.lower()
+        ):
+            raise AlreadyFaststartError("Source is already faststart; no changes requested.")
         xiaomi = bool(layout and detects_xiaomi(source, layout))
         copied = copy_transform_without_ffmpeg(
             source,
@@ -543,8 +562,13 @@ def prepare_transform(
         return PreparedTransform(
             source, source_identity, target, temporary, source_size, output_size
         )
-    except BaseException:
-        temporary.unlink(missing_ok=True)
+    except BaseException as error:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError as cleanup_error:
+            raise TransformCleanupError(
+                f"Could not remove failed transform output: {temporary}: {cleanup_error}"
+            ) from error
         raise
 
 
@@ -694,6 +718,8 @@ def transform_directory(
     directory = requested.resolve()
     if not directory.is_dir():
         raise MediaError(f"Directory not found: {directory}")
+    if mode == "hevc" and max_long_edge is not None and max_long_edge < 2:
+        raise MediaError("--maxlongedge must be at least 2 pixels.")
     files = sorted(
         path
         for path in directory.iterdir()
@@ -734,6 +760,7 @@ def transform_directory(
         status(f"Preparing: {count} video {noun} in {directory}", stderr=True)
         prepared: list[PreparedTransform] = []
         skipped = 0
+        failures = 0
         try:
             for source, target in requests:
                 try:
@@ -744,12 +771,28 @@ def transform_directory(
                         overrides=overrides,
                         max_long_edge=max_long_edge,
                         rotation=rotation,
+                        skip_unchanged_remux=True,
                     )
                 except AlreadyHevcError:
                     if mode != "hevc":
                         raise
                     skipped += 1
                     status(f"Skipped: {source} (already HEVC; no downscale needed)", stderr=True)
+                    continue
+                except AlreadyFaststartError:
+                    if mode != "remux":
+                        raise
+                    skipped += 1
+                    status(
+                        f"Skipped: {source} (already faststart; no changes requested)", stderr=True
+                    )
+                    continue
+                except TransformCleanupError:
+                    raise
+                except (MediaError, OSError) as error:
+                    skipped += 1
+                    failures += 1
+                    status(f"Skipped: {source} (failed: {error})", "warning", stderr=True)
                     continue
                 prepared.append(item)
             created = len(prepared)
@@ -765,9 +808,10 @@ def transform_directory(
         if count > 1 or skipped:
             status(
                 f"Summary: {created} files created | "
-                + (f"{skipped} skipped | " if mode == "hevc" else "")
+                + f"{skipped} skipped | "
+                + (f"{failures} failures | " if failures else "")
                 + f"elapsed {format_elapsed(time.monotonic() - started)}",
-                "success",
+                "warning" if failures else "success",
             )
 
 
