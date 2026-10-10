@@ -80,9 +80,12 @@ videos (`.mp4`, `.mov`, `.m4v`) in sorted order, without recursing, and skip sym
 with their original filenames; `OUTPUT` is only accepted for a file input.
 Resolution, rotation, metadata, and `--force` options apply to every selected video. Paths and collisions are checked
 before processing; all outputs are prepared and verified before publication, with rollback if publication fails.
-An empty selection or any transform/verification failure fails the batch, including already-HEVC inputs that would
-not downscale and HEVC outputs that are not smaller. Successful multi-file batches report output paths, a count,
-and elapsed time. Explicit file inputs can still process filenames ending in `_hevc` or `_remux`.
+HEVC batches skip already-HEVC inputs that would not downscale, leaving those files unchanged (including any
+requested metadata edits). Skips are reported individually and counted in the summary; a batch where every input
+is skipped succeeds. Explicit HEVC file inputs still reject unnecessary re-encoding.
+An empty selection or any other transform/verification failure fails the batch, including HEVC outputs that are
+not smaller. Successful multi-file batches report output paths, counts, and elapsed time.
+Explicit file inputs can still process filenames ending in `_hevc` or `_remux`.
 
 `-t` and `-x` may be combined. Neither `-T` nor `-C` may be combined with another tag option. The existing
 `-m replace -t TAG` form is equivalent to `-T TAG`.

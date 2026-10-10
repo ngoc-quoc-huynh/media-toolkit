@@ -143,7 +143,10 @@ def build_parser() -> argparse.ArgumentParser:
     add_override_arguments(item)
     item = commands.add_parser(
         "hevc",
-        description="Convert progressive video to HEVC; missing field order is verified by decoding every frame.",
+        description=(
+            "Convert progressive video to HEVC; missing field order is verified by decoding every frame. "
+            "Directory batches skip already-HEVC videos that need no downscaling."
+        ),
     )
     item.add_argument(
         "input",
