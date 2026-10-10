@@ -12,7 +12,8 @@ import sys
 import tempfile
 import time
 from collections import deque
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -644,6 +645,39 @@ def publish_transforms(prepared: Sequence[PreparedTransform]) -> None:
         remove_edit_backups(backups)
 
 
+@contextmanager
+def default_transform_directory(source_directory: Path, mode: str) -> Iterator[Path]:
+    if mode not in {"remux", "hevc"}:
+        raise MediaError(f"Unsupported transform mode: {mode}")
+    directory = source_directory.resolve() / mode
+    created = False
+    try:
+        try:
+            directory.mkdir()
+            created = True
+        except FileExistsError:
+            pass
+        identity = directory.lstat()
+        if stat.S_ISLNK(identity.st_mode):
+            raise MediaError(f"Refusing a symbolic-link output directory: {directory}")
+        if not stat.S_ISDIR(identity.st_mode):
+            raise MediaError(f"Output is not a directory: {directory}")
+    except OSError as error:
+        raise MediaError(f"Could not prepare output directory: {directory}: {error}") from error
+    try:
+        yield directory
+    except BaseException:
+        if created:
+            try:
+                current = directory.lstat()
+                if (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino):
+                    directory.rmdir()
+            except OSError:
+                # Preserve unrelated entries and recovery backups; keep the original error.
+                pass
+        raise
+
+
 def transform_directory(
     directory_value: str | Path,
     *,
@@ -669,58 +703,59 @@ def transform_directory(
     )
     if not files:
         raise MediaError(f"No supported original video files found in: {directory}")
-    requests = [
-        validate_transform_request(
-            path,
-            path.with_name(f"{path.stem}_{mode}{path.suffix}"),
-            mode=mode,
-            overrides=overrides,
-            force=force,
-            rotation=rotation,
-        )
-        for path in files
-    ]
-    for _, target in requests:
-        if any(
-            target.path == source
-            or (target.path.exists() and os.path.samefile(target.path, source))
-            for source in files
-        ):
-            raise MediaError(f"Output aliases a batch source: {target.path}")
-    existing_outputs = [target.path for _, target in requests if target.identity is not None]
-    if len({(path.stat().st_dev, path.stat().st_ino) for path in existing_outputs}) != len(
-        existing_outputs
-    ):
-        raise MediaError("Batch outputs alias each other.")
-    started = time.monotonic()
-    count = len(files)
-    noun = "file" if count == 1 else "files"
-    status(f"Preparing: {count} video {noun} in {directory}", stderr=True)
-    prepared: list[PreparedTransform] = []
-    try:
-        for source, target in requests:
-            prepared.append(
-                prepare_transform(
-                    source,
-                    target,
-                    mode=mode,
-                    overrides=overrides,
-                    max_long_edge=max_long_edge,
-                    rotation=rotation,
-                )
+    with default_transform_directory(directory, mode) as output_directory:
+        requests = [
+            validate_transform_request(
+                path,
+                output_directory / path.name,
+                mode=mode,
+                overrides=overrides,
+                force=force,
+                rotation=rotation,
             )
-        stage(f"Publishing: {count} verified video {noun}")
-        publish_transforms(prepared)
-    finally:
+            for path in files
+        ]
+        for _, target in requests:
+            if any(
+                target.path == source
+                or (target.path.exists() and os.path.samefile(target.path, source))
+                for source in files
+            ):
+                raise MediaError(f"Output aliases a batch source: {target.path}")
+        existing_outputs = [target.path for _, target in requests if target.identity is not None]
+        if len({(path.stat().st_dev, path.stat().st_ino) for path in existing_outputs}) != len(
+            existing_outputs
+        ):
+            raise MediaError("Batch outputs alias each other.")
+        started = time.monotonic()
+        count = len(files)
+        noun = "file" if count == 1 else "files"
+        status(f"Preparing: {count} video {noun} in {directory}", stderr=True)
+        prepared: list[PreparedTransform] = []
+        try:
+            for source, target in requests:
+                prepared.append(
+                    prepare_transform(
+                        source,
+                        target,
+                        mode=mode,
+                        overrides=overrides,
+                        max_long_edge=max_long_edge,
+                        rotation=rotation,
+                    )
+                )
+            stage(f"Publishing: {count} verified video {noun}")
+            publish_transforms(prepared)
+        finally:
+            for item in prepared:
+                item.temporary.unlink(missing_ok=True)
         for item in prepared:
-            item.temporary.unlink(missing_ok=True)
-    for item in prepared:
-        report_transform(item, mode)
-    if count > 1:
-        status(
-            f"Summary: {count} files created | elapsed {format_elapsed(time.monotonic() - started)}",
-            "success",
-        )
+            report_transform(item, mode)
+        if count > 1:
+            status(
+                f"Summary: {count} files created | elapsed {format_elapsed(time.monotonic() - started)}",
+                "success",
+            )
 
 
 def metadata_copy(source_value: str | Path, target_value: str | Path) -> None:

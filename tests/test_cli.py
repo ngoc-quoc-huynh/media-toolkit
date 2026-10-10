@@ -28,33 +28,57 @@ class ShortInterfaceTests(unittest.TestCase):
 
     def test_transform_optional_output_dispatch(self) -> None:
         for command in ("hevc", "remux"):
-            for source, output_stem, extension in (
-                ("clip.mp4", "clip", ".mp4"),
-                ("nested/clip.mov", "nested/clip", ".mov"),
-                ("nested/clip name.v1.M4V", "nested/clip name.v1", ".M4V"),
-            ):
+            for relative in (False, True):
                 for explicit in (False, True):
-                    with self.subTest(command=command, source=source, explicit=explicit):
-                        expected = (
-                            "elsewhere/custom.mp4"
-                            if explicit
-                            else f"{output_stem}_{command}{extension}"
-                        )
-                        arguments = [command, source]
+                    with (
+                        self.subTest(command=command, relative=relative, explicit=explicit),
+                        tempfile.TemporaryDirectory(dir=Path.cwd()) as directory,
+                        contextlib.redirect_stdout(io.StringIO()),
+                    ):
+                        root = Path(directory).resolve()
+                        source = root / "clip name ⚙️.M4V"
+                        source.write_bytes(b"source video")
+                        output = root / "custom.mp4" if explicit else root / command / source.name
+                        argument = str(source.relative_to(Path.cwd())) if relative else str(source)
+                        arguments = [command, argument]
                         if explicit:
-                            arguments.append(expected)
-                        arguments.extend(["--force", "-g", "51.5,12.25", "-r"])
+                            arguments.append(str(output))
+                        arguments.extend(["-g", "51.5,12.25", "-r"])
                         arguments.append("1080p" if command == "hevc" else "-90")
-                        with mock.patch.object(MEDIA, "transform") as transform:
+
+                        def prepare(source, target, **options):
+                            self.assertEqual(options["mode"], command)
+                            self.assertEqual(
+                                options["overrides"], METADATA.Overrides(gps="51.5,12.25")
+                            )
+                            self.assertEqual(
+                                options.get("max_long_edge"), 1920 if command == "hevc" else None
+                            )
+                            self.assertEqual(
+                                options.get("rotation"), None if command == "hevc" else -90
+                            )
+                            temporary = OPERATIONS.temporary_output(target.path)
+                            temporary.write_bytes(b"encoded")
+                            return OPERATIONS.PreparedTransform(
+                                source, OPERATIONS.file_identity(source), target, temporary, 12, 7
+                            )
+
+                        with (
+                            mock.patch.object(OPERATIONS, "prepare_transform", side_effect=prepare),
+                            mock.patch.object(
+                                OPERATIONS,
+                                "probe",
+                                return_value={"streams": [{"codec_type": "video"}]},
+                            ),
+                            mock.patch.object(OPERATIONS, "validated_stream_rotation"),
+                            mock.patch.object(OPERATIONS, "validate_display_matrix"),
+                        ):
                             self.assertEqual(MEDIA.main(arguments), 0)
-                        transform.assert_called_once_with(
-                            source,
-                            expected,
-                            mode=command,
-                            overrides=METADATA.Overrides(gps="51.5,12.25"),
-                            force=True,
-                            **({"max_long_edge": 1920} if command == "hevc" else {"rotation": -90}),
-                        )
+                        self.assertTrue(output.is_file())
+                        self.assertEqual(output.read_bytes(), b"encoded")
+                        self.assertEqual(source.read_bytes(), b"source video")
+                        if explicit:
+                            self.assertFalse((root / command).exists())
 
     def test_generated_transform_outputs_retain_path_safety(self) -> None:
         for command in ("hevc", "remux"):
@@ -65,7 +89,8 @@ class ShortInterfaceTests(unittest.TestCase):
                         tempfile.TemporaryDirectory() as directory,
                     ):
                         source = Path(directory) / "clip.mp4"
-                        output = Path(directory) / f"clip_{command}.mp4"
+                        output = Path(directory) / command / "clip.mp4"
+                        output.parent.mkdir()
                         source.write_bytes(b"source")
                         if kind == "existing":
                             output.write_bytes(b"existing")

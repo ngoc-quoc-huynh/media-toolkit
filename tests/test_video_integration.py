@@ -62,7 +62,7 @@ class VideoIntegrationTests(unittest.TestCase):
                         root, mode=mode, overrides=overrides, force=False
                     )
                     for path, original in originals.items():
-                        output = path.with_name(f"{path.stem}_{mode}.mp4")
+                        output = root / mode / path.name
                         self.assertEqual(path.read_bytes(), original)
                         self.assertEqual(
                             VIDEO.compare_metadata(
@@ -81,7 +81,7 @@ class VideoIntegrationTests(unittest.TestCase):
                             self.assertEqual(
                                 VIDEO.probe(output)["streams"][0]["codec_name"], "hevc"
                             )
-            self.assertFalse(list(root.glob(".*.media-*")))
+            self.assertFalse(list(root.rglob(".*.media-*")))
 
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_mov_conversions_preserve_delayed_aac_priming_and_variable_video_timing(self) -> None:
