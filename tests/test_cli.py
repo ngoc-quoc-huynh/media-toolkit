@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import tempfile
 import tomllib
 import unittest
@@ -18,6 +19,92 @@ import media.video as VIDEO
 
 
 class ShortInterfaceTests(unittest.TestCase):
+    def test_optional_output_rejects_inputs_without_a_filename(self) -> None:
+        for command in ("hevc", "remux"):
+            for source in ("", ".", "/"):
+                with self.subTest(command=command, source=source):
+                    with self.assertRaisesRegex(CORE.MediaError, "Source"):
+                        MEDIA.main([command, source])
+
+    def test_transform_optional_output_dispatch(self) -> None:
+        for command in ("hevc", "remux"):
+            for source, output_stem, extension in (
+                ("clip.mp4", "clip", ".mp4"),
+                ("nested/clip.mov", "nested/clip", ".mov"),
+                ("nested/clip name.v1.M4V", "nested/clip name.v1", ".M4V"),
+            ):
+                for explicit in (False, True):
+                    with self.subTest(command=command, source=source, explicit=explicit):
+                        expected = (
+                            "elsewhere/custom.mp4"
+                            if explicit
+                            else f"{output_stem}_{command}{extension}"
+                        )
+                        arguments = [command, source]
+                        if explicit:
+                            arguments.append(expected)
+                        arguments.extend(["--force", "-g", "51.5,12.25", "-r"])
+                        arguments.append("1080p" if command == "hevc" else "-90")
+                        with mock.patch.object(MEDIA, "transform") as transform:
+                            self.assertEqual(MEDIA.main(arguments), 0)
+                        transform.assert_called_once_with(
+                            source,
+                            expected,
+                            mode=command,
+                            overrides=METADATA.Overrides(gps="51.5,12.25"),
+                            force=True,
+                            **({"max_long_edge": 1920} if command == "hevc" else {"rotation": -90}),
+                        )
+
+    def test_generated_transform_outputs_retain_path_safety(self) -> None:
+        for command in ("hevc", "remux"):
+            for kind in ("existing", "symlink", "hardlink"):
+                for force in (False, True):
+                    with (
+                        self.subTest(command=command, kind=kind, force=force),
+                        tempfile.TemporaryDirectory() as directory,
+                    ):
+                        source = Path(directory) / "clip.mp4"
+                        output = Path(directory) / f"clip_{command}.mp4"
+                        source.write_bytes(b"source")
+                        if kind == "existing":
+                            output.write_bytes(b"existing")
+                        elif kind == "symlink":
+                            output.symlink_to(source)
+                        else:
+                            os.link(source, output)
+                        arguments = [command, str(source)]
+                        if force:
+                            arguments.append("--force")
+                        if kind == "existing" and force:
+                            targets = []
+
+                            def validate(source_value, output_value, **kwargs):
+                                kwargs.pop("max_long_edge", None)
+                                kwargs.setdefault("rotation", None)
+                                targets.append(
+                                    OPERATIONS.validate_transform_request(
+                                        source_value, output_value, **kwargs
+                                    )[1]
+                                )
+
+                            with mock.patch.object(MEDIA, "transform", side_effect=validate):
+                                self.assertEqual(MEDIA.main(arguments), 0)
+                            self.assertEqual(targets[0].path, output.resolve())
+                            self.assertIsNotNone(targets[0].identity)
+                        else:
+                            message = {
+                                "existing": "Output already exists",
+                                "symlink": "symbolic-link output",
+                                "hardlink": "different files",
+                            }[kind]
+                            with self.assertRaisesRegex(CORE.MediaError, message):
+                                MEDIA.main(arguments)
+                        self.assertEqual(source.read_bytes(), b"source")
+                        self.assertEqual(
+                            output.read_bytes(), b"existing" if kind == "existing" else b"source"
+                        )
+
     def test_version_uses_package_version(self) -> None:
         with contextlib.redirect_stdout(io.StringIO()) as stdout:
             with self.assertRaisesRegex(SystemExit, "0"):

@@ -27,8 +27,8 @@ make install
 | Edit metadata             | `media [FILE] [-g LAT,LON] [-d DATE] [-t TAG]... [-x TAG]... [-T TAG]... [-C] [-m append\|replace]` |
 | Rotate an image           | `media IMAGE -r\|--rotate 0\|-90\|90\|180`                                                          |
 | Copy metadata             | `media -c SOURCE TARGET` or `media metadatacopy SOURCE TARGET`                                      |
-| Remux without re-encoding | `media remux INPUT OUTPUT [-r\|--rotate 0\|-90\|90\|180] [--force]`                                 |
-| Convert video to HEVC     | `media hevc INPUT OUTPUT [-r source\|1080p] [--force]`                                              |
+| Remux without re-encoding | `media remux INPUT [OUTPUT] [-r\|--rotate 0\|-90\|90\|180] [--force]`                               |
+| Convert video to HEVC     | `media hevc INPUT [OUTPUT] [-r source\|1080p] [--force]`                                            |
 | Verify an output          | `media verify SOURCE OUTPUT [--mode MODE] [--rotate 0\|-90\|90\|180]`                               |
 
 Run `media --help` or `media COMMAND --help` for complete options.
@@ -55,11 +55,17 @@ media validate VID_20260509_215218.mp4
 media validate --no-move-failed
 media fix --dry-run
 media fix locket.jpg
+media remux input.mp4
 media remux input.mp4 output.mp4
 media remux input.mp4 output.mp4 -r -90
 media remux input.mp4 output.mp4 -r 0
+media hevc input.mov -r 1080p
 media hevc input.mp4 output.mp4 -r 1080p
 ```
+
+For `hevc` and `remux`, omitting `OUTPUT` creates a file beside the input, with `_hevc` or `_remux`
+before its unchanged extension: `input.mov` becomes `input_hevc.mov` or `input_remux.mov`.
+An explicit output path takes precedence. Existing outputs require `--force`; collisions are not numbered automatically.
 
 `-t` and `-x` may be combined. Neither `-T` nor `-C` may be combined with another tag option. The existing
 `-m replace -t TAG` form is equivalent to `-T TAG`.
