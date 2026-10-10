@@ -5,14 +5,16 @@ from __future__ import annotations
 
 import argparse
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Sequence
 
 from .console import OUTPUT_HELP, status
-from .core import MediaError
+from .core import MediaError, media_kind, require_file
 from .metadata import Overrides
 from .mp4 import REMUX_ROTATIONS
 from .operations import (
+    default_transform_directory,
     edit_file,
     fix_extensions,
     inspect_file,
@@ -127,7 +129,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="video or directory (default: current directory; nonrecursive)",
     )
     item.add_argument(
-        "output", nargs="?", help="file input only (default: INPUT stem + _remux + extension)"
+        "output", nargs="?", help="file input only (default: remux/INPUT filename beside source)"
     )
     item.add_argument(
         "-r",
@@ -150,7 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="video or directory (default: current directory; nonrecursive)",
     )
     item.add_argument(
-        "output", nargs="?", help="file input only (default: INPUT stem + _hevc + extension)"
+        "output", nargs="?", help="file input only (default: hevc/INPUT filename beside source)"
     )
     hevc_size = item.add_mutually_exclusive_group()
     hevc_size.add_argument(
@@ -229,7 +231,29 @@ def command_main(argv: Sequence[str]) -> int:
             )
             return 0
         if args.output is None:
-            args.output = str(source.with_name(f"{source.stem}_{args.command}{source.suffix}"))
+            source = require_file(source, "Source")
+            if media_kind(source) != "video":
+                raise MediaError("FFmpeg transformations support videos only.")
+        output_context = (
+            default_transform_directory(source.parent, args.command)
+            if args.output is None
+            else nullcontext()
+        )
+        with output_context as output_directory:
+            transform(
+                source,
+                output_directory / source.name if args.output is None else args.output,
+                mode=args.command,
+                overrides=overrides_from_args(args),
+                force=args.force,
+                max_long_edge=(
+                    resolution_max_long_edge(args.resolution, args.maxlongedge)
+                    if args.command == "hevc"
+                    else None
+                ),
+                rotation=args.rotate if args.command == "remux" else None,
+            )
+        return 0
     if args.command == "inspect":
         inspect_file(args.file, show_all=args.show_all, validate=args.validate)
     elif args.command == "gps":
@@ -248,24 +272,6 @@ def command_main(argv: Sequence[str]) -> int:
         edit_file(args.file, Overrides(tagremove=args.tags))
     elif args.command == "metadatacopy":
         metadata_copy(args.source, args.target)
-    elif args.command == "remux":
-        transform(
-            args.input,
-            args.output,
-            mode="remux",
-            overrides=overrides_from_args(args),
-            force=args.force,
-            rotation=args.rotate,
-        )
-    elif args.command == "hevc":
-        transform(
-            args.input,
-            args.output,
-            mode="hevc",
-            overrides=overrides_from_args(args),
-            force=args.force,
-            max_long_edge=resolution_max_long_edge(args.resolution, args.maxlongedge),
-        )
     elif args.command == "verify":
         verify_files(
             args.source,

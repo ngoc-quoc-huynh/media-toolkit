@@ -68,13 +68,16 @@ media hevc -r 1080p
 media hevc videos/ -r 1080p
 ```
 
-For `hevc` and `remux`, omitting `OUTPUT` creates a file beside the input, with `_hevc` or `_remux`
-before its unchanged extension: `input.mov` becomes `input_hevc.mov` or `input_remux.mov`.
+For `hevc` and `remux`, omitting `OUTPUT` creates a command-named subdirectory beside the input,
+keeping its complete filename and extension: `input.mov` becomes `hevc/input.mov` or `remux/input.mov`.
+The output directory is created if missing; existing real directories are reused. Symbolic-link directories
+and non-directory entries are refused. Originals remain unchanged.
 An explicit output path takes precedence. Existing outputs require `--force`; collisions are not numbered automatically.
 
 Both commands also accept a directory; omitting the input uses the current directory. Directory scans process supported
 videos (`.mp4`, `.mov`, `.m4v`) in sorted order, without recursing, and skip symlinks and filenames whose stems end in
-`_hevc` or `_remux` (case-insensitive). Outputs are created beside each input; `OUTPUT` is only accepted for a file input.
+`_hevc` or `_remux` (case-insensitive). Outputs are created in the input directory's `hevc/` or `remux/` subdirectory,
+with their original filenames; `OUTPUT` is only accepted for a file input.
 Resolution, rotation, metadata, and `--force` options apply to every selected video. Paths and collisions are checked
 before processing; all outputs are prepared and verified before publication, with rollback if publication fails.
 An empty selection or any transform/verification failure fails the batch, including already-HEVC inputs that would
@@ -97,6 +100,10 @@ file, the destination is beside that file. Use `--no-move-failed` to leave files
 named exactly `failed` also leaves files in place, including single-file inputs; it never creates `failed/failed/`.
 Moves refuse destination collisions and symlinks, require hard-link support, and roll back on failure. Any validation
 or movement failure returns exit code 1.
+
+Check transform results separately with `media validate remux --no-move-failed` or
+`media validate hevc --no-move-failed`. These checks still require GPS coordinates; remuxing and encoding
+preserve missing GPS unless coordinates are explicitly supplied.
 
 GPS checks report missing, empty, incomplete, nonnumeric, nonfinite, or out-of-range coordinate fields, including
 faulty fields alongside valid coordinates. Valid zero coordinates are accepted. Validation does not edit file contents;
