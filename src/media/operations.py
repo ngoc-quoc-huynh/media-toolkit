@@ -96,6 +96,16 @@ class OutputTarget:
 
 
 @dataclass(frozen=True)
+class PreparedTransform:
+    source: Path
+    source_identity: tuple[int, int, int, int]
+    target: OutputTarget
+    temporary: Path
+    source_size: int
+    output_size: int
+
+
+@dataclass(frozen=True)
 class PreparedRename:
     source: Path
     output: Path
@@ -348,6 +358,8 @@ def validate_transform_request(
     force: bool,
     rotation: int | None,
 ) -> tuple[Path, OutputTarget]:
+    if Path(source_value).expanduser().is_symlink():
+        raise MediaError(f"Refusing a symbolic-link source: {source_value}")
     source = require_file(source_value, "Source")
     source_kind = media_kind(source)
     if source_kind != "video":
@@ -472,24 +484,16 @@ def ffmpeg_transform(
     return expected_dimensions
 
 
-def transform(
-    source_value: str | Path,
-    output_value: str | Path,
+def prepare_transform(
+    source: Path,
+    target: OutputTarget,
     *,
     mode: str,
     overrides: Overrides,
-    force: bool,
     max_long_edge: int | None = None,
     rotation: int | None = None,
-) -> None:
-    source, target = validate_transform_request(
-        source_value,
-        output_value,
-        mode=mode,
-        overrides=overrides,
-        force=force,
-        rotation=rotation,
-    )
+) -> PreparedTransform:
+    source_identity = file_identity(source)
     output = target.path
     temporary = temporary_output(output)
     try:
@@ -532,13 +536,191 @@ def transform(
                 "HEVC output is not smaller; refusing to publish. "
                 + size_summary(source_size, output_size)
             )
-        publish(temporary, target)
-        status(f"Output: {output}", "success")
-        if mode == "hevc":
-            print(size_summary(source_size, output_size))
+        if source.is_symlink() or file_identity(source) != source_identity:
+            raise MediaError(f"Source changed during preparation: {source}")
+        return PreparedTransform(
+            source, source_identity, target, temporary, source_size, output_size
+        )
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def report_transform(item: PreparedTransform, mode: str) -> None:
+    status(f"Output: {item.target.path}", "success")
+    if mode == "hevc":
+        print(size_summary(item.source_size, item.output_size))
+
+
+def transform(
+    source_value: str | Path,
+    output_value: str | Path,
+    *,
+    mode: str,
+    overrides: Overrides,
+    force: bool,
+    max_long_edge: int | None = None,
+    rotation: int | None = None,
+) -> None:
+    source, target = validate_transform_request(
+        source_value, output_value, mode=mode, overrides=overrides, force=force, rotation=rotation
+    )
+    item = prepare_transform(
+        source,
+        target,
+        mode=mode,
+        overrides=overrides,
+        max_long_edge=max_long_edge,
+        rotation=rotation,
+    )
+    try:
+        publish(item.temporary, target)
+        report_transform(item, mode)
     finally:
-        if temporary.exists():
-            temporary.unlink()
+        item.temporary.unlink(missing_ok=True)
+
+
+def publish_transforms(prepared: Sequence[PreparedTransform]) -> None:
+    # Record attempted publications too: exclusive publication may link successfully
+    # before an interrupted temporary-file cleanup raises.
+    attempted: list[tuple[PreparedTransform, tuple[int, int, int, int], bool]] = []
+    backups: list[tuple[Path, Path]] = []
+    try:
+        for item in prepared:
+            if item.source.is_symlink() or file_identity(item.source) != item.source_identity:
+                raise MediaError(f"Source changed before publication: {item.source}")
+            target = item.target
+            if target.identity is not None:
+                if target.path.is_symlink() or file_identity(target.path) != target.identity:
+                    raise MediaError(f"Output changed before publication: {target.path}")
+                backup = temporary_output(target.path)
+                backups.append((target.path, backup))
+                backup.unlink()
+                os.link(target.path, backup, follow_symlinks=False)
+                if (
+                    target.path.is_symlink()
+                    or file_identity(target.path) != target.identity
+                    or backup.is_symlink()
+                    or file_identity(backup) != target.identity
+                ):
+                    raise MediaError(f"Output changed while backing up: {target.path}")
+            identity = file_identity(item.temporary)
+            attempted.append((item, identity, False))
+            publish(item.temporary, target)
+            attempted[-1] = (item, identity, True)
+    except BaseException as error:
+        rollback_errors = []
+        backup_paths = dict(backups)
+        for item, identity, published in reversed(attempted):
+            output = item.target.path
+            try:
+                if not os.path.lexists(output):
+                    if output in backup_paths:
+                        raise MediaError(f"Output disappeared during rollback: {output}")
+                    continue
+                current = file_identity(output)
+                if output.is_symlink() or current != identity:
+                    if not published and item.target.identity is None:
+                        continue
+                    if not output.is_symlink() and current == item.target.identity:
+                        continue
+                    raise MediaError(f"Output changed during rollback: {output}")
+                if output in backup_paths:
+                    os.replace(backup_paths[output], output)
+                else:
+                    output.unlink()
+            except (OSError, MediaError) as rollback_error:
+                rollback_errors.append(str(rollback_error))
+        if rollback_errors:
+            raise MediaError(
+                f"Transform publication failed: {error}\nRollback also failed; retained backups:\n  - "
+                + ERROR_LIST_SEPARATOR.join(rollback_errors)
+                + "\nBackups: "
+                + ", ".join(str(backup) for _, backup in backups)
+            ) from error
+        remove_edit_backups(backups)
+        raise
+    else:
+        remove_edit_backups(backups)
+
+
+def transform_directory(
+    directory_value: str | Path,
+    *,
+    mode: str,
+    overrides: Overrides,
+    force: bool,
+    max_long_edge: int | None = None,
+    rotation: int | None = None,
+) -> None:
+    requested = Path(directory_value).expanduser()
+    if requested.is_symlink():
+        raise MediaError(f"Refusing a symbolic-link directory: {requested}")
+    directory = requested.resolve()
+    if not directory.is_dir():
+        raise MediaError(f"Directory not found: {directory}")
+    files = sorted(
+        path
+        for path in directory.iterdir()
+        if not path.is_symlink()
+        and path.is_file()
+        and path.suffix.lower() in VIDEO_EXTENSIONS
+        and not path.stem.lower().endswith(("_hevc", "_remux"))
+    )
+    if not files:
+        raise MediaError(f"No supported original video files found in: {directory}")
+    requests = [
+        validate_transform_request(
+            path,
+            path.with_name(f"{path.stem}_{mode}{path.suffix}"),
+            mode=mode,
+            overrides=overrides,
+            force=force,
+            rotation=rotation,
+        )
+        for path in files
+    ]
+    for _, target in requests:
+        if any(
+            target.path == source
+            or (target.path.exists() and os.path.samefile(target.path, source))
+            for source in files
+        ):
+            raise MediaError(f"Output aliases a batch source: {target.path}")
+    existing_outputs = [target.path for _, target in requests if target.identity is not None]
+    if len({(path.stat().st_dev, path.stat().st_ino) for path in existing_outputs}) != len(
+        existing_outputs
+    ):
+        raise MediaError("Batch outputs alias each other.")
+    started = time.monotonic()
+    count = len(files)
+    noun = "file" if count == 1 else "files"
+    status(f"Preparing: {count} video {noun} in {directory}", stderr=True)
+    prepared: list[PreparedTransform] = []
+    try:
+        for source, target in requests:
+            prepared.append(
+                prepare_transform(
+                    source,
+                    target,
+                    mode=mode,
+                    overrides=overrides,
+                    max_long_edge=max_long_edge,
+                    rotation=rotation,
+                )
+            )
+        stage(f"Publishing: {count} verified video {noun}")
+        publish_transforms(prepared)
+    finally:
+        for item in prepared:
+            item.temporary.unlink(missing_ok=True)
+    for item in prepared:
+        report_transform(item, mode)
+    if count > 1:
+        status(
+            f"Summary: {count} files created | elapsed {format_elapsed(time.monotonic() - started)}",
+            "success",
+        )
 
 
 def metadata_copy(source_value: str | Path, target_value: str | Path) -> None:

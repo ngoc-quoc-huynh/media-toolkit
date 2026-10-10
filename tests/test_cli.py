@@ -19,9 +19,9 @@ import media.video as VIDEO
 
 
 class ShortInterfaceTests(unittest.TestCase):
-    def test_optional_output_rejects_inputs_without_a_filename(self) -> None:
+    def test_optional_output_rejects_empty_input(self) -> None:
         for command in ("hevc", "remux"):
-            for source in ("", ".", "/"):
+            for source in ("",):
                 with self.subTest(command=command, source=source):
                     with self.assertRaisesRegex(CORE.MediaError, "Source"):
                         MEDIA.main([command, source])

@@ -19,6 +19,7 @@ from .operations import (
     metadata_copy,
     show_gps,
     transform,
+    transform_directory,
     validate_archive,
 )
 from .video import HEVC_RESOLUTIONS, resolution_max_long_edge, verify_files
@@ -119,9 +120,14 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("source")
     item.add_argument("target")
     item = commands.add_parser("remux")
-    item.add_argument("input")
     item.add_argument(
-        "output", nargs="?", help="output path (default: INPUT stem + _remux + extension)"
+        "input",
+        nargs="?",
+        metavar="FILE_OR_DIRECTORY",
+        help="video or directory (default: current directory; nonrecursive)",
+    )
+    item.add_argument(
+        "output", nargs="?", help="file input only (default: INPUT stem + _remux + extension)"
     )
     item.add_argument(
         "-r",
@@ -137,9 +143,14 @@ def build_parser() -> argparse.ArgumentParser:
         "hevc",
         description="Convert progressive video to HEVC; missing field order is verified by decoding every frame.",
     )
-    item.add_argument("input")
     item.add_argument(
-        "output", nargs="?", help="output path (default: INPUT stem + _hevc + extension)"
+        "input",
+        nargs="?",
+        metavar="FILE_OR_DIRECTORY",
+        help="video or directory (default: current directory; nonrecursive)",
+    )
+    item.add_argument(
+        "output", nargs="?", help="file input only (default: INPUT stem + _hevc + extension)"
     )
     hevc_size = item.add_mutually_exclusive_group()
     hevc_size.add_argument(
@@ -195,11 +206,30 @@ COMMAND_NAMES = frozenset(
 
 def command_main(argv: Sequence[str]) -> int:
     args = build_parser().parse_args(argv)
-    if args.command in {"hevc", "remux"} and args.output is None:
-        source = Path(args.input)
-        if not source.name:
+    if args.command in {"hevc", "remux"}:
+        source = Path(args.input).expanduser() if args.input is not None else Path.cwd()
+        if args.input == "":
             raise MediaError("Source must name a video file.")
-        args.output = str(source.with_name(f"{source.stem}_{args.command}{source.suffix}"))
+        if source.is_symlink():
+            raise MediaError(f"Refusing a symbolic-link input: {source}")
+        if source.is_dir():
+            if args.output is not None:
+                raise MediaError("OUTPUT is only supported with a file input.")
+            transform_directory(
+                source,
+                mode=args.command,
+                overrides=overrides_from_args(args),
+                force=args.force,
+                max_long_edge=(
+                    resolution_max_long_edge(args.resolution, args.maxlongedge)
+                    if args.command == "hevc"
+                    else None
+                ),
+                rotation=args.rotate if args.command == "remux" else None,
+            )
+            return 0
+        if args.output is None:
+            args.output = str(source.with_name(f"{source.stem}_{args.command}{source.suffix}"))
     if args.command == "inspect":
         inspect_file(args.file, show_all=args.show_all, validate=args.validate)
     elif args.command == "gps":
