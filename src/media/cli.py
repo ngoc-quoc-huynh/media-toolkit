@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 from typing import Sequence
 
 from .console import OUTPUT_HELP, status
@@ -119,7 +120,9 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("target")
     item = commands.add_parser("remux")
     item.add_argument("input")
-    item.add_argument("output")
+    item.add_argument(
+        "output", nargs="?", help="output path (default: INPUT stem + _remux + extension)"
+    )
     item.add_argument(
         "-r",
         "--rotate",
@@ -135,7 +138,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="Convert progressive video to HEVC; missing field order is verified by decoding every frame.",
     )
     item.add_argument("input")
-    item.add_argument("output")
+    item.add_argument(
+        "output", nargs="?", help="output path (default: INPUT stem + _hevc + extension)"
+    )
     hevc_size = item.add_mutually_exclusive_group()
     hevc_size.add_argument(
         "-r",
@@ -190,6 +195,11 @@ COMMAND_NAMES = frozenset(
 
 def command_main(argv: Sequence[str]) -> int:
     args = build_parser().parse_args(argv)
+    if args.command in {"hevc", "remux"} and args.output is None:
+        source = Path(args.input)
+        if not source.name:
+            raise MediaError("Source must name a video file.")
+        args.output = str(source.with_name(f"{source.stem}_{args.command}{source.suffix}"))
     if args.command == "inspect":
         inspect_file(args.file, show_all=args.show_all, validate=args.validate)
     elif args.command == "gps":
