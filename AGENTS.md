@@ -35,6 +35,9 @@ security, simplicity, and efficient processing.
 
 - Inspect current code, tests, and documentation before changing behavior.
 - Make small, focused changes. Avoid broad refactors unless requested.
+- Do not create temporary files or directories. Use inline commands
+  (pipes, heredocs, `python -c`) instead. If a temporary file or directory
+  is unavoidable, ask first and remove it when finished.
 - When committing, use Conventional Commits (`type: summary` or `type(scope): summary`)
   with a short imperative summary. Scope by service or concern when useful. Use `chore(deps)` for routine upgrades.
   Mark breaking changes with `!` and a `BREAKING CHANGE:` footer explaining the migration.
