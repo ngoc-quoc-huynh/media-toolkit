@@ -1988,6 +1988,10 @@ def verify_files(
     status("Verification: OK", "success")
 
 
+class AlreadyHevcError(MediaError):
+    """An HEVC input does not need the requested downscale."""
+
+
 def assert_hevc_supported(
     data: dict[str, Any], *, max_long_edge: int | None = None, source: Path | None = None
 ) -> None:
@@ -1999,7 +2003,7 @@ def assert_hevc_supported(
     stream = streams[0]
     validated_stream_rotation(stream)
     if stream.get("codec_name") == "hevc" and not hevc_downscale_requested(stream, max_long_edge):
-        raise MediaError(
+        raise AlreadyHevcError(
             "Input already uses HEVC; use `-r 1080p` only to downscale a larger "
             "video, or use `media remux INPUT OUTPUT`."
         )

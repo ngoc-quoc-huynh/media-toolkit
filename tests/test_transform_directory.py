@@ -10,6 +10,7 @@ from unittest import mock
 
 import media.cli as cli
 import media.operations as operations
+import media.video as video
 from media.core import MediaError
 from media.metadata import Overrides
 
@@ -18,7 +19,7 @@ class DirectoryTransformTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
-        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
+        self.stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.sources = [self.root / "a.mp4", self.root / "b.MOV"]
         for source in self.sources:
             source.write_bytes(b"source video")
@@ -82,6 +83,90 @@ class DirectoryTransformTests(unittest.TestCase):
                 cli.main([mode, str(self.root), str(self.root / "out.mp4")])
             with self.assertRaisesRegex(MediaError, "symbolic-link"):
                 cli.main([mode, str(alias)])
+
+    def test_hevc_batch_skips_only_inputs_that_need_no_downscale(self) -> None:
+        for limit, width, created, skipped in (
+            (None, 3840, 1, 1),
+            (1920, 1920, 1, 1),
+            (1920, 3840, 2, 0),
+        ):
+            with self.subTest(limit=limit, width=width):
+
+                def prepare(source, target, **kwargs):
+                    video.assert_hevc_supported(
+                        {
+                            "streams": [
+                                {
+                                    "codec_type": "video",
+                                    "codec_name": "hevc" if source == self.sources[0] else "h264",
+                                    "pix_fmt": "yuv420p10le",
+                                    "width": width,
+                                    "height": 1080,
+                                    "field_order": "progressive",
+                                }
+                            ]
+                        },
+                        max_long_edge=kwargs["max_long_edge"],
+                    )
+                    return self.prepare(source, target, **kwargs)
+
+                with mock.patch.object(operations, "prepare_transform", side_effect=prepare):
+                    operations.transform_directory(
+                        self.root,
+                        mode="hevc",
+                        overrides=Overrides(),
+                        force=True,
+                        max_long_edge=limit,
+                    )
+                output = self.root / "hevc"
+                self.assertEqual(len(list(output.iterdir())), created)
+                self.assertEqual((output / "b.MOV").read_bytes(), b"encoded")
+                self.assertEqual(self.sources[0].read_bytes(), b"source video")
+                self.assertIn(
+                    f"{created} files created | {skipped} skipped", self.stdout.getvalue()
+                )
+                if skipped:
+                    self.assertIn("Skipped:", self.stderr.getvalue())
+
+    def test_all_hevc_inputs_skipped_is_successful(self) -> None:
+        data = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "codec_name": "hevc",
+                    "width": 1920,
+                    "height": 1080,
+                    "pix_fmt": "yuv420p10le",
+                    "field_order": "progressive",
+                }
+            ]
+        }
+        with (
+            mock.patch.object(operations, "mp4_layout", return_value=None),
+            mock.patch.object(operations, "probe", return_value=data),
+        ):
+            self.assertEqual(cli.main(["hevc", str(self.root)]), 0)
+        self.assertEqual(list((self.root / "hevc").iterdir()), [])
+        self.assertIn("0 files created | 2 skipped", self.stdout.getvalue())
+        self.assertNotIn("Publishing:", self.stderr.getvalue())
+
+    def test_hevc_batch_other_errors_still_abort_without_publication(self) -> None:
+        def prepare(source, target, **kwargs):
+            if source == self.sources[1]:
+                raise MediaError("Input already uses HEVC; verification failed")
+            return self.prepare(source, target, **kwargs)
+
+        with (
+            mock.patch.object(operations, "prepare_transform", side_effect=prepare),
+            self.assertRaisesRegex(MediaError, "verification failed"),
+        ):
+            operations.transform_directory(
+                self.root,
+                mode="hevc",
+                overrides=Overrides(),
+                force=False,
+            )
+        self.assertEqual(sorted(self.root.iterdir()), self.sources)
 
     def test_empty_selection_is_an_error(self) -> None:
         for source in self.sources:

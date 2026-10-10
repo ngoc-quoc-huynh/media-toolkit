@@ -54,6 +54,7 @@ from .mp4 import (
 )
 from .video import (
     COLOR_FIELDS,
+    AlreadyHevcError,
     assert_hevc_supported,
     compare_metadata,
     effective_dimensions,
@@ -732,10 +733,11 @@ def transform_directory(
         noun = "file" if count == 1 else "files"
         status(f"Preparing: {count} video {noun} in {directory}", stderr=True)
         prepared: list[PreparedTransform] = []
+        skipped = 0
         try:
             for source, target in requests:
-                prepared.append(
-                    prepare_transform(
+                try:
+                    item = prepare_transform(
                         source,
                         target,
                         mode=mode,
@@ -743,17 +745,28 @@ def transform_directory(
                         max_long_edge=max_long_edge,
                         rotation=rotation,
                     )
-                )
-            stage(f"Publishing: {count} verified video {noun}")
-            publish_transforms(prepared)
+                except AlreadyHevcError:
+                    if mode != "hevc":
+                        raise
+                    skipped += 1
+                    status(f"Skipped: {source} (already HEVC; no downscale needed)", stderr=True)
+                    continue
+                prepared.append(item)
+            created = len(prepared)
+            if prepared:
+                noun = "file" if created == 1 else "files"
+                stage(f"Publishing: {created} verified video {noun}")
+                publish_transforms(prepared)
         finally:
             for item in prepared:
                 item.temporary.unlink(missing_ok=True)
         for item in prepared:
             report_transform(item, mode)
-        if count > 1:
+        if count > 1 or skipped:
             status(
-                f"Summary: {count} files created | elapsed {format_elapsed(time.monotonic() - started)}",
+                f"Summary: {created} files created | "
+                + (f"{skipped} skipped | " if mode == "hevc" else "")
+                + f"elapsed {format_elapsed(time.monotonic() - started)}",
                 "success",
             )
 
