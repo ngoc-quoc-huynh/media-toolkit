@@ -152,6 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
         "hevc",
         description=(
             "Convert progressive video to HEVC; missing field order is verified by decoding every frame. "
+            "Interactive frame scans show counts, elapsed time, percentage and ETA using frame totals or video duration. "
             "Directory batches skip already-HEVC videos that need no downscaling. "
             "Per-file conversion and verification failures are reported and skipped."
         ),

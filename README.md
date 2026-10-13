@@ -38,6 +38,11 @@ Status labels use restrained terminal colors; set `NO_COLOR=1` to disable colors
 and `TERM=dumb` disables colors and live progress. Progress and operational messages go to stderr; results stay on
 stdout. Interactive transforms show metadata/verification stages, while redirected FFmpeg progress reports only
 completion or failure. Failed FFmpeg runs include the command and the last 50 diagnostic lines.
+HEVC's initial field-order scan and source/output verification scans show decoded frame counts and elapsed time,
+updating about once a second in terminals. Scans show percentage and estimated remaining time using the reported
+frame count, or decoded video time and duration when the count is unavailable. ETA appears early in the line;
+it shows `--:--:--` until enough information is available and may change as decoding speed changes.
+Frame scans stay quiet when stderr is redirected.
 
 ## Examples
 
