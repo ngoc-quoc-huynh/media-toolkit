@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .console import interactive, stage, status, styled
+from .console import format_elapsed, interactive, stage, status, styled
 from .core import (
     IMAGE_EXTENSIONS,
     MEDIA_EXTENSIONS,
@@ -157,13 +157,6 @@ def publish(temporary: Path, target: OutputTarget) -> None:
     if output.is_symlink() or not output.is_file() or file_identity(output) != target.identity:
         raise MediaError(f"Output changed before publication: {output}")
     os.replace(temporary, output)
-
-
-def format_elapsed(seconds: float) -> str:
-    total = max(0, int(seconds))
-    hours, remainder = divmod(total, 3600)
-    minutes, seconds = divmod(remainder, 60)
-    return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
 
 
 def parse_ffmpeg_time(value: str | None) -> float | None:

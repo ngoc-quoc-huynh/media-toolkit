@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,7 +13,15 @@ from media.core import MediaError
 
 
 class VideoProbeTests(unittest.TestCase):
-    def read_frames(self, output: str, diagnostics: str = "", returncode: int = 0):
+    def read_frames(
+        self,
+        output: str,
+        diagnostics: str = "",
+        returncode: int = 0,
+        *,
+        total_frames: int | None = None,
+        label: str = "Scanning video frames",
+    ):
         self.process = mock.Mock()
         self.process.stdout = io.StringIO(output)
         self.process.wait.return_value = returncode
@@ -27,7 +36,188 @@ class VideoProbeTests(unittest.TestCase):
             mock.patch.object(video, "require_tool", return_value="ffprobe"),
             mock.patch.object(video.subprocess, "Popen", side_effect=launch),
         ):
-            return video.video_frame_timings(Path("source.mp4"))
+            return video.video_frame_timings(
+                Path("source.mp4"), total_frames=total_frames, label=label
+            )
+
+    def test_frame_scan_reports_live_counts_and_elapsed_time(self) -> None:
+        output = io.StringIO()
+        output.isatty = lambda: True
+        with (
+            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+            mock.patch("time.monotonic", side_effect=[10, 11, 11.2, 12, 13]),
+            contextlib.redirect_stderr(output),
+        ):
+            frames = self.read_frames(
+                "".join(
+                    f"best_effort_timestamp_time={i}|duration_time=1|interlaced_frame=0\n"
+                    for i in range(3)
+                )
+            )
+        self.assertEqual(len(frames), 3)
+        self.assertIn("frame 1", output.getvalue())
+        self.assertNotIn("frame 2", output.getvalue())
+        self.assertIn("frame 3", output.getvalue())
+        self.assertIn("elapsed 00:00:02", output.getvalue())
+        self.assertIn("eta --:--:--", output.getvalue())
+        self.assertTrue(output.getvalue().endswith("\n"))
+
+    def test_initial_field_order_scan_uses_reported_frame_total(self) -> None:
+        output = io.StringIO()
+        output.isatty = lambda: True
+        process = mock.Mock(
+            stdout=io.StringIO(
+                "best_effort_timestamp_time=0|duration_time=1|interlaced_frame=0\n"
+                "best_effort_timestamp_time=1|duration_time=1|interlaced_frame=0\n"
+            )
+        )
+        process.wait.return_value = 0
+        with (
+            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+            mock.patch("time.monotonic", side_effect=[0, 1, 2, 3]),
+            mock.patch.object(video, "require_tool", return_value="ffprobe"),
+            mock.patch.object(video.subprocess, "Popen", return_value=process),
+            contextlib.redirect_stderr(output),
+        ):
+            video.assert_hevc_supported(
+                {"streams": [{"codec_type": "video", "pix_fmt": "yuv420p", "nb_frames": "2"}]},
+                source=Path("source.mp4"),
+            )
+        self.assertIn("Checking decoded video field order", output.getvalue())
+        self.assertIn("50.0%", output.getvalue())
+        self.assertIn("frame 1/2", output.getvalue())
+        self.assertIn("eta 00:00:01", output.getvalue())
+
+    def test_frame_scans_estimate_remaining_from_duration_without_frame_total(self) -> None:
+        for scan in ("initial", "verification"):
+            for stream_duration, format_duration in (("10", "20"), (None, "10"), ("-1", "10")):
+                with self.subTest(scan=scan, duration=stream_duration):
+                    output = io.StringIO()
+                    output.isatty = lambda: True
+                    process = mock.Mock(
+                        stdout=io.StringIO(
+                            "best_effort_timestamp_time=100|duration_time=2|interlaced_frame=0\n"
+                            "best_effort_timestamp_time=102|duration_time=2|interlaced_frame=0\n"
+                        )
+                    )
+                    process.wait.return_value = 0
+                    data = {
+                        "streams": [
+                            {
+                                "codec_type": "video",
+                                "pix_fmt": "yuv420p",
+                                "duration": stream_duration,
+                            }
+                        ],
+                        "format": {"duration": format_duration},
+                    }
+                    with (
+                        mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+                        mock.patch("time.monotonic", side_effect=[0, 1, 2, 3]),
+                        mock.patch.object(video, "require_tool", return_value="ffprobe"),
+                        mock.patch.object(video.subprocess, "Popen", return_value=process),
+                        contextlib.redirect_stderr(output),
+                    ):
+                        if scan == "initial":
+                            video.assert_hevc_supported(data, source=Path("source.mp4"))
+                        else:
+                            _, frames = video.hevc_frame_probe(Path("source.mp4"), data)
+                            self.assertEqual(len(frames), 2)
+                    self.assertIn("20.0%", output.getvalue())
+                    self.assertIn("eta 00:00:04", output.getvalue())
+                    self.assertIn("40.0%", output.getvalue())
+                    self.assertIn("eta 00:00:03", output.getvalue())
+                    self.assertIn("frame 2", output.getvalue())
+
+    def test_frame_scan_keeps_eta_visible_on_an_eighty_column_terminal(self) -> None:
+        output = io.StringIO()
+        output.isatty = lambda: True
+        process = mock.Mock(
+            stdout=io.StringIO("best_effort_timestamp_time=0|duration_time=1|interlaced_frame=0\n")
+        )
+        process.wait.return_value = 0
+        with (
+            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+            mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((80, 24))),
+            mock.patch("time.monotonic", side_effect=[0, 1, 2]),
+            mock.patch.object(video, "require_tool", return_value="ffprobe"),
+            mock.patch.object(video.subprocess, "Popen", return_value=process),
+            contextlib.redirect_stderr(output),
+        ):
+            video.assert_hevc_supported(
+                {"streams": [{"codec_type": "video", "pix_fmt": "yuv420p", "nb_frames": "1"}]},
+                source=Path("source.mp4"),
+            )
+        self.assertIn("eta 00:00:00", output.getvalue())
+
+    def test_failed_frame_scan_ends_progress_line_without_success(self) -> None:
+        output = io.StringIO()
+        output.isatty = lambda: True
+        with (
+            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+            contextlib.redirect_stderr(output),
+            self.assertRaises(MediaError),
+        ):
+            self.read_frames("malformed\n")
+        self.assertTrue(output.getvalue().endswith("\n"))
+        self.assertNotIn("complete", output.getvalue())
+        self.assertNotIn("100.0%", output.getvalue())
+
+    def test_frame_scan_stays_quiet_without_interactive_stderr(self) -> None:
+        for environment in ({"TERM": "xterm"}, {"TERM": "dumb"}):
+            output = io.StringIO()
+            output.isatty = lambda: environment["TERM"] == "dumb"
+            with (
+                self.subTest(environment=environment),
+                mock.patch.dict(os.environ, environment),
+                contextlib.redirect_stdout(io.StringIO()) as stdout,
+                contextlib.redirect_stderr(output),
+            ):
+                frames = self.read_frames(
+                    "best_effort_timestamp_time=0|duration_time=1|interlaced_frame=0\n"
+                )
+            self.assertEqual(len(frames), 1)
+            self.assertEqual(output.getvalue(), "")
+            self.assertEqual(stdout.getvalue(), "")
+
+    def test_frame_scan_progress_fits_terminal_width(self) -> None:
+        output = io.StringIO()
+        output.isatty = lambda: True
+        frame = "best_effort_timestamp_time=0|duration_time=1|interlaced_frame=0\n"
+        frames = frame + frame.replace("timestamp_time=0", "timestamp_time=1")
+        with (
+            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+            mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((80, 24))),
+            mock.patch("time.monotonic", side_effect=[0, 1, 2, 3]),
+            contextlib.redirect_stderr(output),
+        ):
+            self.read_frames(frames, total_frames=1000, label="Scanning source video frames")
+        for line in output.getvalue().split("\x1b[2K\r")[1:]:
+            self.assertLessEqual(len(line.rstrip("\n")), 79)
+        self.assertIn("frame 2/1000", output.getvalue().split("\x1b[2K\r")[-1])
+        self.assertIn("Scanning source video frames", output.getvalue())
+
+    def test_frame_scan_uses_stderr_width_when_stdout_is_redirected(self) -> None:
+        output = io.StringIO()
+        output.isatty = lambda: True
+        output.fileno = lambda: 2
+
+        def terminal_size(descriptor: int) -> os.terminal_size:
+            if descriptor != 2:
+                raise OSError("redirected stdout")
+            return os.terminal_size((25, 24))
+
+        with (
+            mock.patch.dict(
+                os.environ, {"TERM": "xterm", "NO_COLOR": "1", "COLUMNS": "0", "LINES": "0"}
+            ),
+            mock.patch("os.get_terminal_size", side_effect=terminal_size),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(output),
+        ):
+            self.read_frames("best_effort_timestamp_time=0|duration_time=1|interlaced_frame=0\n")
+        for line in output.getvalue().split("\x1b[2K\r")[1:]:
+            self.assertLessEqual(len(line.rstrip("\n")), 24, repr(line))
 
     def test_video_frame_timings_rejects_malformed_values(self) -> None:
         for timestamp, duration in (

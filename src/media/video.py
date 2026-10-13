@@ -15,7 +15,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Sequence
 
-from .console import stage, status
+from .console import frame_progress, stage, status
 from .core import MediaError, media_kind, require_file, require_tool, run
 from .metadata import (
     Overrides,
@@ -364,7 +364,13 @@ def _parse_video_frame_timing(frame: Any, position: int, path: Path) -> FrameTim
     )
 
 
-def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
+def video_frame_timings(
+    path: Path,
+    *,
+    label: str = "Scanning video frames",
+    total_frames: int | None = None,
+    duration_seconds: float | None = None,
+) -> tuple[FrameTiming, ...]:
     timings: list[FrameTiming] = []
 
     def consume(line: str) -> None:
@@ -374,26 +380,28 @@ def video_frame_timings(path: Path) -> tuple[FrameTiming, ...]:
         if timings and timing.timestamp <= timings[-1].timestamp:
             raise MediaError(f"Non-increasing video timestamp at frame {len(timings)}: {path}")
         timings.append(timing)
+        report_progress(len(timings), timing.timestamp - timings[0].timestamp + timing.duration)
 
-    _read_probe_lines(
-        [
-            require_tool("ffprobe"),
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_frames",
-            "-show_entries",
-            "frame=best_effort_timestamp_time,duration_time,interlaced_frame:frame_side_data=",
-            "-of",
-            FFPROBE_COMPACT_FORMAT,
-            str(path),
-        ],
-        consume,
-        reject_diagnostics=True,
-    )
-    if not timings:
-        raise MediaError(f"Could not verify video frame timing: {path}")
+    with frame_progress(label, total_frames, duration_seconds) as report_progress:
+        _read_probe_lines(
+            [
+                require_tool("ffprobe"),
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_frames",
+                "-show_entries",
+                "frame=best_effort_timestamp_time,duration_time,interlaced_frame:frame_side_data=",
+                "-of",
+                FFPROBE_COMPACT_FORMAT,
+                str(path),
+            ],
+            consume,
+            reject_diagnostics=True,
+        )
+        if not timings:
+            raise MediaError(f"Could not verify video frame timing: {path}")
     return tuple(timings)
 
 
@@ -421,12 +429,26 @@ def progressive_hevc_stream(
     return {**stream, "field_order": "progressive"}
 
 
+def frame_scan_duration(data: dict[str, Any]) -> float | None:
+    stream = video_streams(data)[0]
+    for value in (stream.get("duration"), data.get("format", {}).get("duration")):
+        duration = numeric_time(value)
+        if duration is not None and duration > 0:
+            return duration
+    return None
+
+
 def hevc_frame_probe(
-    path: Path, data: dict[str, Any]
+    path: Path, data: dict[str, Any], *, label: str = "Scanning video frames"
 ) -> tuple[dict[str, Any], tuple[FrameTiming, ...]]:
     if len(video_streams(data)) != 1:
         return data, ()
-    frames = video_frame_timings(path)
+    frames = video_frame_timings(
+        path,
+        label=label,
+        total_frames=frame_count(video_streams(data)[0].get("nb_frames")),
+        duration_seconds=frame_scan_duration(data),
+    )
     return {
         **data,
         "streams": [
@@ -1783,8 +1805,12 @@ def _compare_video_probe_metadata(
     hevc_duration_proof: HevcDurationProof | None = None
     remux_packet_proof: Sequence[PacketDigest | None] | None = None
     if mode == "hevc":
-        source_probe, source_frames = hevc_frame_probe(source, source_probe)
-        target_probe, target_frames = hevc_frame_probe(target, target_probe)
+        source_probe, source_frames = hevc_frame_probe(
+            source, source_probe, label="Scanning source video frames"
+        )
+        target_probe, target_frames = hevc_frame_probe(
+            target, target_probe, label="Scanning output video frames"
+        )
         timing_errors, allowed_hevc_duration_delta, hevc_duration_proof = (
             _compare_hevc_timing_metadata(
                 source, target, source_probe, target_probe, source_frames, target_frames
@@ -2025,8 +2051,12 @@ def assert_hevc_supported(
         )
     frames = None
     if stream.get("field_order") in (None, "unknown") and source is not None:
-        stage("Checking decoded video field order...")
-        frames = video_frame_timings(source)
+        frames = video_frame_timings(
+            source,
+            label="Checking decoded video field order",
+            total_frames=frame_count(stream.get("nb_frames")),
+            duration_seconds=frame_scan_duration(data),
+        )
     progressive_hevc_stream(stream, frames)
 
 

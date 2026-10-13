@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -20,6 +23,45 @@ import media.video as VIDEO
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is unavailable")
 class VideoIntegrationTests(unittest.TestCase):
+    def test_real_frame_scan_reports_progress_without_changing_timings(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=10:duration=0.5",
+                    "-c:v",
+                    "libx264",
+                    str(source),
+                ],
+                check=True,
+            )
+            original = source.read_bytes()
+            output = io.StringIO()
+            output.isatty = lambda: True
+            with (
+                mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+                mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((160, 24))),
+                contextlib.redirect_stderr(output),
+                contextlib.redirect_stdout(io.StringIO()) as stdout,
+            ):
+                data, frames = VIDEO.hevc_frame_probe(
+                    source, VIDEO.probe(source), label="Scanning output video frames"
+                )
+            self.assertEqual(frames, tuple(VIDEO.FrameTiming(i / 10, 0.1, False) for i in range(5)))
+            self.assertEqual(data["streams"][0]["field_order"], "progressive")
+            self.assertIn("Scanning output video frames", output.getvalue())
+            self.assertIn("frame 5/5", output.getvalue())
+            self.assertIn("100.0%", output.getvalue())
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(source.read_bytes(), original)
+
     @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
     def test_conversions_preserve_audio_duration_header_beyond_sample_table_total(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

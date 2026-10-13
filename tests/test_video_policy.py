@@ -130,7 +130,12 @@ class HevcPolicyTests(unittest.TestCase):
                         VIDEO.assert_hevc_supported(
                             {"streams": [stream]}, max_long_edge=1920, source=Path("source.mp4")
                         )
-                    decode.assert_called_once_with(Path("source.mp4"))
+                    decode.assert_called_once_with(
+                        Path("source.mp4"),
+                        label="Checking decoded video field order",
+                        total_frames=2,
+                        duration_seconds=None,
+                    )
                     self.assertEqual(stream.get("field_order"), field_order)
                     for invalid in (
                         (),
