@@ -9,7 +9,7 @@ locked = true
 [tools]
 ffmpeg = "9.0.1"
 python = "3.15.0"
-ruff = "0.17.0"
+ruff = "0.17.1"
 uv = "0.13.1"
 
 [tools."http:qt-faststart"]
