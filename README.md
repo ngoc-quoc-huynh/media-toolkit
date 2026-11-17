@@ -158,6 +158,8 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
 - Edits use verified temporary files and atomic replacement. Existing outputs require `--force`; symbolic-link targets
   and source/output aliases are rejected. Publishing a new output or an in-place edit requires hard-link support to
   prevent overwriting a file created by another process.
+- Metadata reads (ExifTool JSON, ffprobe stream probes, Bento4 atom extraction) fail after 5 minutes instead of
+  hanging. Metadata writes, frame scans, faststart copies, and FFmpeg encodes have no time limit.
 
 ## Development
 

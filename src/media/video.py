@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .console import frame_progress, stage, status
-from .core import MediaError, media_kind, require_file, require_tool, run
+from .core import TOOL_READ_TIMEOUT, MediaError, media_kind, require_file, require_tool, run
 from .metadata import (
     Overrides,
     apply_tag_changes,
@@ -339,7 +339,8 @@ def probe(path: Path) -> dict[str, Any]:
             "-of",
             "json",
             str(path),
-        ]
+        ],
+        timeout=TOOL_READ_TIMEOUT,
     ).stdout
     try:
         return json.loads(output)

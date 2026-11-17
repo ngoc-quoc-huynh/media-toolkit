@@ -15,7 +15,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from .core import MediaError, media_kind, require_tool, run
+from .core import TOOL_READ_TIMEOUT, MediaError, media_kind, require_tool, run
 from .mp4 import Box, Mp4Layout, box_hash, direct_boxes, mp4_layout
 
 GPS_LATITUDE_TAG = "GPS:GPSLatitude"
@@ -138,7 +138,7 @@ def exif_json(
     command.extend(tags)
     command.append(str(path))
     try:
-        values = json.loads(run(command).stdout)
+        values = json.loads(run(command, timeout=TOOL_READ_TIMEOUT).stdout)
     except json.JSONDecodeError as error:
         raise MediaError(f"ExifTool returned invalid JSON for {path}: {error}") from error
     return values[0] if values else {}
@@ -873,7 +873,9 @@ def extract_xiaomi_atoms(
     hashes: dict[str, str] = {}
     for _, box in atoms:
         atom_file = work / f"source.{box.kind}"
-        run([mp4extract, f"moov/{box.kind}", str(source), str(atom_file)])
+        run(
+            [mp4extract, f"moov/{box.kind}", str(source), str(atom_file)], timeout=TOOL_READ_TIMEOUT
+        )
         atom_files[box.kind] = atom_file
         hashes[box.kind] = file_hash(atom_file)
     return atom_files, hashes
@@ -910,7 +912,7 @@ def verify_restored_xiaomi_atoms(
         if len(matches) != 1:
             raise MediaError(f"Restored output does not contain exactly one moov/{kind} box.")
         extracted = work / f"restored.{kind}"
-        run([mp4extract, f"moov/{kind}", str(edited), str(extracted)])
+        run([mp4extract, f"moov/{kind}", str(edited), str(extracted)], timeout=TOOL_READ_TIMEOUT)
         if not filecmp.cmp(atom_files[kind], extracted, shallow=False):
             raise MediaError(f"Restored moov/{kind} is not byte-identical to the source.")
         if file_hash(extracted) != expected_hash:

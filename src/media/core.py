@@ -11,13 +11,22 @@ IMAGE_EXTENSIONS = {".heic", ".jpeg", ".jpg", ".png", ".webp"}
 VIDEO_EXTENSIONS = {".m4v", ".mov", ".mp4"}
 MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 
+# Upper bound for metadata reads whose work does not grow with decoding or rewriting the file.
+# Writes, frame scans, faststart copies, and encodes stay unbounded.
+TOOL_READ_TIMEOUT = 300.0
+
 
 class MediaError(RuntimeError):
     pass
 
 
 def run(
-    command: Sequence[str], *, capture: bool = True, check: bool = True, cwd: Path | None = None
+    command: Sequence[str],
+    *,
+    capture: bool = True,
+    check: bool = True,
+    cwd: Path | None = None,
+    timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
     try:
         result = subprocess.run(
@@ -27,7 +36,11 @@ def run(
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None,
             cwd=cwd,
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired as error:
+        # subprocess.run has already killed and reaped the child.
+        raise MediaError(f"Timed out after {timeout:g}s: {shlex.join(command)}") from error
     except OSError as error:
         raise MediaError(f"Could not run {command[0]}: {error}") from error
     if check and result.returncode:
