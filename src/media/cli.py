@@ -308,7 +308,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 def entrypoint() -> int:
     try:
         return main()
-    except MediaError as error:
+    except (MediaError, OSError) as error:
+        # OSError covers environment failures such as a full disk or missing permissions.
         status(f"Error: {error}", "error", stderr=True)
         return 1
 

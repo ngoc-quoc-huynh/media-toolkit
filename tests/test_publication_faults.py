@@ -2,8 +2,10 @@
 
 import contextlib
 import errno
+import io
 import os
 import re
+import sys
 import tempfile
 import unittest
 from collections.abc import Callable, Iterator
@@ -12,6 +14,7 @@ from unittest import mock
 
 import media.metadata as METADATA
 import media.operations as operations
+from media import cli
 from media.core import MediaError
 
 # Filesystem operations the publication paths use to create, replace, and remove files.
@@ -587,6 +590,24 @@ class DiskFullTests(unittest.TestCase):
             operations.edit_file(image, METADATA.Overrides(tagadd=["test"]))
         self.assertEqual(raised.exception.errno, errno.ENOSPC)
         apply.assert_not_called()
+        self.assertEqual(snapshot(self.directory), {"image.jpg": b"original bytes"})
+        self.assertEqual(hidden_files(self.directory), set())
+
+    def test_cli_reports_disk_full_as_error_without_traceback(self) -> None:
+        image = self.directory / "image.jpg"
+        image.write_bytes(b"original bytes")
+        with (
+            mock.patch.object(sys, "argv", ["media", str(image), "-t", "test"]),
+            mock.patch.object(
+                operations.shutil, "copy2", side_effect=self.partial_copy_then_enospc
+            ),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+            contextlib.redirect_stderr(io.StringIO()) as error,
+        ):
+            self.assertEqual(cli.entrypoint(), 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertRegex(error.getvalue(), r"^Error: .*No space left on device")
+        self.assertNotIn("Traceback", error.getvalue())
         self.assertEqual(snapshot(self.directory), {"image.jpg": b"original bytes"})
         self.assertEqual(hidden_files(self.directory), set())
 
