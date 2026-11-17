@@ -228,18 +228,18 @@ class BatchOutputTests(unittest.TestCase):
         self.assertEqual(sorted(self.directory.iterdir()), self.paths)
 
     def test_publication_failure_rolls_back_without_success_output(self) -> None:
-        real_replace = os.replace
-        replacements = 0
+        real_link = os.link
+        links = 0
 
-        def replace(source: Path, target: Path) -> None:
-            nonlocal replacements
-            replacements += 1
-            if replacements == 4:
+        def link(source: Path, target: Path, **kwargs: object) -> None:
+            nonlocal links
+            links += 1
+            if links == 2:
                 raise OSError("simulated second publication failure")
-            real_replace(source, target)
+            real_link(source, target, **kwargs)
 
         with (
-            mock.patch.object(operations.os, "replace", side_effect=replace),
+            mock.patch.object(operations.os, "link", side_effect=link),
             self.assertRaisesRegex(MediaError, "publication failed"),
         ):
             operations.edit_directory(self.directory, self.overrides)

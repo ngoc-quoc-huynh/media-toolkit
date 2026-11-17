@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import shlex
@@ -865,13 +866,57 @@ def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
         raise
 
 
-def rollback_edit_backups(backups: Sequence[tuple[Path, Path]]) -> list[str]:
+@dataclass(frozen=True)
+class EditBackup:
+    path: Path
+    backup: Path
+    # Device and inode of the empty placeholder. Moving the original over it changes them;
+    # timestamp or size changes by other software do not.
+    placeholder: tuple[int, int]
+    # Identity the published temporary keeps at `path` (os.replace preserves it).
+    published: tuple[int, int, int, int]
+
+
+def inode(path: Path) -> tuple[int, int]:
+    info = path.stat(follow_symlinks=False)
+    return info.st_dev, info.st_ino
+
+
+def current_identity(path: Path) -> tuple[int, int, int, int] | None:
+    try:
+        return file_identity(path)
+    except FileNotFoundError:
+        return None
+
+
+def holds_original(item: EditBackup) -> bool:
+    try:
+        return inode(item.backup) != item.placeholder
+    except FileNotFoundError:
+        return False
+
+
+def rollback_edit_backups(backups: Sequence[EditBackup]) -> list[str]:
+    """Restore moved originals; keep and report any backup whose path changed meanwhile."""
     errors: list[str] = []
-    for path, backup in reversed(backups):
+    for item in reversed(backups):
         try:
-            os.replace(backup, path)
-        except OSError as error:
-            errors.append(f"{path}: {error}")
+            if not holds_original(item):
+                # The original never moved and is still at its path.
+                item.backup.unlink(missing_ok=True)
+                continue
+            current = current_identity(item.path)
+            if current is not None and current != item.published:
+                errors.append(
+                    f"{item.path}: changed during rollback (original kept at {item.backup})"
+                )
+                continue
+            os.replace(item.backup, item.path)
+        except BaseException as error:
+            # After an error or a second interrupt, restore the rest and report kept originals.
+            if holds_original(item):
+                reason = error if isinstance(error, OSError) else "rollback interrupted"
+                errors.append(f"{item.path}: {reason} (original kept at {item.backup})")
     return errors
 
 
@@ -887,21 +932,42 @@ def remove_edit_backups(backups: Sequence[tuple[Path, Path]]) -> None:
             )
 
 
+# os.link errors from filesystems without hard links (for example FAT and exFAT).
+NO_HARD_LINKS = frozenset({errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP})
+
+
 def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
-    backups: list[tuple[Path, Path]] = []
+    backups: list[EditBackup] = []
     try:
         for item in prepared:
             if item.path.is_symlink() or file_identity(item.path) != item.identity:
                 raise MediaError(f"File changed before publication: {item.path}")
+            published = file_identity(item.temporary)
             backup = temporary_output(item.path)
+            # Record the backup before moving, so an interrupt right after the move can roll back.
+            # An interrupt before this append completes can leave the empty placeholder behind.
+            backups.append(EditBackup(item.path, backup, inode(backup), published))
             os.replace(item.path, backup)
-            backups.append((item.path, backup))
-            os.replace(item.temporary, item.path)
+            # A file swapped in after the check is now the backup; rollback restores it.
+            if backup.is_symlink() or file_identity(backup) != item.identity:
+                raise MediaError(f"File changed before publication: {item.path}")
+            try:
+                # Exclusive: never overwrite a file created at the path since the move.
+                os.link(item.temporary, item.path, follow_symlinks=False)
+            except FileExistsError as error:
+                raise MediaError(f"File changed before publication: {item.path}") from error
+            except OSError as error:
+                if error.errno not in NO_HARD_LINKS:
+                    raise
+                raise MediaError(
+                    f"Could not publish edit; hard-link support is required: {item.path}: {error}"
+                ) from error
+            item.temporary.unlink()
     except BaseException as error:
         rollback_errors = rollback_edit_backups(backups)
         if rollback_errors:
             raise MediaError(
-                f"Edit publication failed: {error}\nRollback also failed:\n  - "
+                f"Edit publication failed: {str(error) or 'interrupted'}\nRollback also failed:\n  - "
                 + ERROR_LIST_SEPARATOR.join(rollback_errors)
             ) from error
         if isinstance(error, MediaError):
@@ -910,7 +976,7 @@ def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
             raise
         raise MediaError(f"Edit publication failed: {error}") from error
     else:
-        remove_edit_backups(backups)
+        remove_edit_backups([(item.path, item.backup) for item in backups])
     finally:
         for item in prepared:
             item.temporary.unlink(missing_ok=True)

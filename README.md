@@ -156,8 +156,8 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
 - HEVC publishes only a verified output that is smaller than the source. CRF does not guarantee a reduction, so an
   equal-size or larger temporary output is deleted and reported as a failure.
 - Edits use verified temporary files and atomic replacement. Existing outputs require `--force`; symbolic-link targets
-  and source/output aliases are rejected. Publishing a new output requires hard-link support to prevent overwriting
-  a file created by another process.
+  and source/output aliases are rejected. Publishing a new output or an in-place edit requires hard-link support to
+  prevent overwriting a file created by another process.
 
 ## Development
 

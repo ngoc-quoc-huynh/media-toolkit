@@ -305,14 +305,14 @@ class PathSafetyTests(unittest.TestCase):
             operations.PreparedEdit(first, first_temporary, operations.file_identity(first)),
             operations.PreparedEdit(second, second_temporary, operations.file_identity(second)),
         ]
-        real_replace = os.replace
+        real_link = os.link
 
-        def fail_second(source: str | Path, target: str | Path) -> None:
+        def fail_second(source: str | Path, target: str | Path, **kwargs: object) -> None:
             if Path(source) == second_temporary and Path(target) == second:
                 raise OSError("simulated publication failure")
-            real_replace(source, target)
+            real_link(source, target, **kwargs)
 
-        with mock.patch.object(operations.os, "replace", side_effect=fail_second):
+        with mock.patch.object(operations.os, "link", side_effect=fail_second):
             with self.assertRaisesRegex(CORE.MediaError, "publication failed"):
                 operations.publish_edits(prepared)
         self.assertEqual(first.read_bytes(), b"first-old")
