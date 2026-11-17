@@ -1306,6 +1306,18 @@ def require_rename_identity(
         raise MediaError(f"File changed during {operation}: {path}")
 
 
+def rename_output_exists(path: Path, directory_fd: int | None) -> bool:
+    try:
+        os.stat(
+            path if directory_fd is None else path.name,
+            dir_fd=directory_fd,
+            follow_symlinks=False,
+        )
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def publish_renames(
     items: Sequence[PreparedRename],
     *,
@@ -1330,6 +1342,8 @@ def publish_renames(
         for item in items:
             require_output_directory(item.output)
             require_rename_identity(item.source, item.identity, operation)
+            # Record before linking so an interrupt right after the link is rolled back.
+            linked.append(item)
             try:
                 os.link(
                     item.source,
@@ -1338,10 +1352,10 @@ def publish_renames(
                     follow_symlinks=False,
                 )
             except OSError as error:
+                linked.pop()
                 raise MediaError(
                     f"Could not create destination; hard-link support is required: {item.output}: {error}"
                 ) from error
-            linked.append(item)
             require_rename_identity(
                 item.output, item.identity, operation, directory_fd=output_directory_fd
             )
@@ -1356,6 +1370,12 @@ def publish_renames(
         rollback_errors = []
         for item in reversed(linked):
             try:
+                if not rename_output_exists(item.output, output_directory_fd) and os.path.lexists(
+                    item.source
+                ):
+                    # Interrupted before the link was created; the source was never touched.
+                    require_rename_identity(item.source, item.identity, operation)
+                    continue
                 require_rename_identity(
                     item.output, item.identity, operation, directory_fd=output_directory_fd
                 )
@@ -1371,11 +1391,18 @@ def publish_renames(
                     item.output.unlink()
                 else:
                     os.unlink(item.output.name, dir_fd=output_directory_fd)
-            except (OSError, MediaError) as rollback_error:
-                rollback_errors.append(f"{item.output}: {rollback_error}")
+            except BaseException as rollback_error:
+                # After an error or a second interrupt, roll back the rest and report this item.
+                reason = (
+                    rollback_error
+                    if isinstance(rollback_error, OSError | MediaError)
+                    else "rollback interrupted"
+                )
+                rollback_errors.append(f"{item.output}: {reason}")
         if rollback_errors:
             raise MediaError(
-                f"{operation.capitalize()} failed: {error}\nRollback incomplete; retained paths:\n  - "
+                f"{operation.capitalize()} failed: {str(error) or 'interrupted'}\n"
+                "Rollback incomplete; retained paths:\n  - "
                 + ERROR_LIST_SEPARATOR.join(rollback_errors)
             ) from error
         if not isinstance(error, Exception):

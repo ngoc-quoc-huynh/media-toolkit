@@ -371,10 +371,6 @@ class EditBatchFaultTests(BatchFaultCase):
 class ExtensionFixFaultTests(BatchFaultCase):
     """Three renames published with `publish_renames` (as `media fix` does)."""
 
-    # Finding: publish_renames records a destination link only after os.link returns, so an
-    # interrupt right after the link leaves a visible duplicate (no data is lost).
-    known_unsafe = frozenset({(0, True), (1, True), (2, True)})
-
     def build(self, directory: Path) -> None:
         self.items: list[operations.PreparedRename] = []
         for stem in ("a", "b", "c"):
@@ -392,12 +388,67 @@ class ExtensionFixFaultTests(BatchFaultCase):
     def test_interrupt_at_each_step_leaves_old_or_new_batch(self) -> None:
         self.assert_interrupt_leaves_old_or_new()
 
+    def test_destination_appearing_before_link_keeps_it_and_rolls_back(self) -> None:
+        directory = self.fresh_directory("race")
+        self.build(directory)
+        intruder = self.items[1].output
+        real_link = os.link
+
+        def racing_link(source: object, destination: object, **kwargs: object) -> None:
+            if Path(str(destination)) == intruder:
+                intruder.write_bytes(b"intruder")
+            real_link(source, destination, **kwargs)
+
+        with (
+            mock.patch.object(operations.os, "link", side_effect=racing_link),
+            self.assertRaisesRegex(MediaError, "Could not create destination"),
+        ):
+            self.publish(directory)
+        self.assertEqual(
+            snapshot(directory),
+            {
+                "a.jpg": b"a png bytes",
+                "b.jpg": b"b png bytes",
+                "b.png": b"intruder",
+                "c.jpg": b"c png bytes",
+            },
+        )
+
+    def test_second_interrupt_during_rollback_rolls_back_the_rest_and_reports(self) -> None:
+        directory = self.fresh_directory("double-interrupt")
+        self.build(directory)
+        real_unlink = os.unlink
+        interrupts = {"b.jpg", "b.png"}  # forward unlink of b's source, then its rollback
+
+        def interrupting_unlink(path: object, *args: object, **kwargs: object) -> None:
+            name = Path(str(path)).name
+            if name in interrupts:
+                interrupts.remove(name)
+                raise KeyboardInterrupt
+            real_unlink(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(os, "unlink", side_effect=interrupting_unlink),
+            self.assertRaisesRegex(
+                MediaError,
+                r"(?s)^Extension fix failed: interrupted\n.*b\.png: rollback interrupted$",
+            ),
+        ):
+            self.publish(directory)
+        self.assertEqual(interrupts, set())
+        self.assertEqual(
+            snapshot(directory),
+            {
+                "a.jpg": b"a png bytes",
+                "b.jpg": b"b png bytes",
+                "b.png": b"b png bytes",
+                "c.jpg": b"c png bytes",
+            },
+        )
+
 
 class FailedFileMoveFaultTests(BatchFaultCase):
     """Three failed-file moves into `failed/` (as `media validate` does)."""
-
-    # Same publish_renames finding as ExtensionFixFaultTests.
-    known_unsafe = frozenset({(0, True), (1, True), (2, True)})
 
     def build(self, directory: Path) -> None:
         self.files = []
