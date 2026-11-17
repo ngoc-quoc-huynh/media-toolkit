@@ -14,6 +14,7 @@ metadata and Xiaomi/Android MP4 atoms, verifies every result, and publishes chan
 Install the project tool versions defined in [`mise.toml`](mise.toml), then install the command:
 
 ```shell
+mise install
 make install
 ```
 
@@ -165,12 +166,14 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
 ## Development
 
 ```shell
-make style
-make check
+mise exec -- make style
+PYTHONWARNINGS=error mise exec -- make check
 ```
 
-Tests are grouped by responsibility; run one file with
-`PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_video_probe.py'`.
+Run checks through `mise exec` so they use the pinned tools; the version tests fail on other ExifTool, Bento4,
+or FFmpeg versions. `PYTHONWARNINGS=error` matches CI, which fails on warnings. Tests are grouped by
+responsibility; run one file with
+`PYTHONPATH=src mise exec -- python -m unittest discover -s tests -p 'test_video_probe.py'`.
 
 Renovate does not update the `http:` tools (qt-faststart, ExifTool, and Bento4). To bump one, change its
 `version` and `checksum` in `mise.toml`, then run `mise lock`.
