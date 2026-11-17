@@ -1,4 +1,4 @@
-min_version = "2026.9.16"
+min_version = "2026.11.10"
 
 [settings]
 lockfile_platforms = ["macos-arm64", "linux-x64"]
@@ -31,7 +31,7 @@ version = "13.55"
 url = "https://downloads.sourceforge.net/project/exiftool/Image-ExifTool-{{ version }}.tar.gz"
 checksum = "sha256:5f4c81d34ad406538c2871ad72dbfceb5d9b412b2f16cbbeb4d712d270846667"
 strip_components = 1
-bin_path = "."
+filter_bins = "exiftool"
 
 [tools."http:bento4"]
 version = "1-6-0-641"
