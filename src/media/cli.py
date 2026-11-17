@@ -2,6 +2,7 @@
 """Command-line parsing and orchestration for the media command."""
 
 import argparse
+import os
 import sys
 from collections.abc import Sequence
 from contextlib import nullcontext
@@ -307,6 +308,11 @@ def main(argv: Sequence[str] | None = None) -> int:
 def entrypoint() -> int:
     try:
         return main()
+    except BrokenPipeError:
+        # Output was closed early (e.g. `media inspect FILE | head`). Point stdout at devnull so
+        # the interpreter's final flush cannot fail again, and exit quietly.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
     except (MediaError, OSError) as error:
         # OSError covers environment failures such as a full disk or missing permissions.
         status(f"Error: {error}", "error", stderr=True)

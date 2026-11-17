@@ -1,6 +1,8 @@
 import contextlib
 import io
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -85,6 +87,31 @@ class ConsoleTests(unittest.TestCase):
             self.assertEqual(cli.entrypoint(), 1)
         self.assertEqual(output.getvalue(), "")
         self.assertEqual(error.getvalue(), "\x1b[31mError:\x1b[0m example\n")
+
+    def test_closed_output_pipe_exits_quietly(self) -> None:
+        # A real pipe proves the interpreter's final stdout flush stays quiet too.
+        code = (
+            "from media import cli\n"
+            "def main():\n"
+            "    while True:\n"
+            "        print('line')\n"
+            "cli.main = main\n"
+            "raise SystemExit(cli.entrypoint())\n"
+        )
+        source = str(Path(cli.__file__).parents[1])
+        environment = {**os.environ, "PYTHONPATH": source}
+        with subprocess.Popen(
+            [sys.executable, "-c", code],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=environment,
+        ) as process:
+            assert process.stdout is not None and process.stderr is not None
+            self.assertEqual(process.stdout.readline(), b"line\n")
+            process.stdout.close()
+            error = process.stderr.read()
+            self.assertEqual(process.wait(timeout=10), 1)
+        self.assertEqual(error, b"")
 
     def test_help_documents_color_control_for_both_interfaces(self) -> None:
         for parser in (cli.build_parser(), short.build_parser()):
