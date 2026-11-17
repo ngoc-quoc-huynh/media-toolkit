@@ -177,6 +177,8 @@ Renovate does not update the `http:` tools (qt-faststart, ExifTool, and Bento4).
 
 Set `MEDIA_XIAOMI_FIXTURE` to a Xiaomi MP4 to include the opt-in preservation integration test.
 
+Run `mise exec -- make coverage` for a line and branch coverage report (not part of `make check`).
+
 Tests fail when a pinned tool is missing; only the Xiaomi fixture test and the macOS-only `sips` HEIC tests
 (`helpers.macos_only`) may skip.
 

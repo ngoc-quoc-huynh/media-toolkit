@@ -1,6 +1,6 @@
 PYTHON ?= python3
 
-.PHONY: check install style
+.PHONY: check coverage install style
 
 check:
 	ruff check src tests
@@ -13,6 +13,11 @@ check:
 	elif [ $$status -gt 1 ]; then exit $$status; fi
 	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src $(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src $(PYTHON) -m media --help >/dev/null
+
+coverage:
+	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src coverage run --branch --source=src/media \
+		-m unittest discover -s tests -p 'test_*.py'
+	coverage report --show-missing --skip-covered
 
 install:
 	brew install exiftool bento4
