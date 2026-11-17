@@ -30,16 +30,27 @@ def audio_timing_file(
     version: int = 0,
     movie_scale: int = 48000,
     sample_timing: bytes = b"",
+    tkhd_version: int | None = None,
+    mvhd_version: int | None = None,
+    edit_list: bool = True,
 ) -> bytes:
+    """`tkhd_version`/`mvhd_version` override `version` for those headers. A 32-bit header
+    stores the duration modulo 2**32 so overflow cases can be built."""
     entry_format = ">Qqhh" if version else ">Iihh"
     payload = struct.pack(">II", version << 24, len(edits)) + b"".join(
         struct.pack(entry_format, *entry) for entry in edits
     )
     duration = sum(entry[0] for entry in edits)
+    tkhd_version = version if tkhd_version is None else tkhd_version
+    mvhd_version = version if mvhd_version is None else mvhd_version
+
+    def header_duration(header_version: int) -> int:
+        return duration if header_version else duration % (1 << 32)
+
     track = box(
         b"trak",
-        timing_header(b"tkhd", 0, duration, version)
-        + box(b"edts", box(b"elst", payload))
+        timing_header(b"tkhd", 0, header_duration(tkhd_version), tkhd_version)
+        + (box(b"edts", box(b"elst", payload)) if edit_list else b"")
         + box(
             b"mdia",
             timing_header(b"mdhd", scale, media_duration, version)
@@ -49,7 +60,11 @@ def audio_timing_file(
     )
     return (
         box(b"ftyp")
-        + box(b"moov", timing_header(b"mvhd", movie_scale, duration, version) + track)
+        + box(
+            b"moov",
+            timing_header(b"mvhd", movie_scale, header_duration(mvhd_version), mvhd_version)
+            + track,
+        )
         + box(b"mdat", b"unchanged samples")
     )
 
@@ -133,6 +148,43 @@ class BoxTests(unittest.TestCase):
                 with self.assertRaises(CORE.MediaError):
                     MP4.restore_audio_edit_lists(source, target)
                 self.assertEqual(target.read_bytes(), content)
+
+    def test_audio_edit_restoration_refuses_missing_edits_and_overflows_before_writing(
+        self,
+    ) -> None:
+        long_edit = ((1 << 32, 0, 1, 0),)
+        timing = box(b"stts", struct.pack(">IIII", 0, 1, 8, 1024))
+        cases = (
+            (
+                "output edit list is missing",
+                audio_timing_file(((8163, 0, 1, 0),)),
+                audio_timing_file(((8163, 0, 1, 0),), edit_list=False),
+            ),
+            (
+                "media duration overflows",
+                audio_timing_file(
+                    ((8163, 0, 1, 0),), media_duration=1 << 32, sample_timing=timing, version=1
+                ),
+                audio_timing_file(((8163, 0, 1, 0),), sample_timing=timing),
+            ),
+            (
+                "track duration overflows",
+                audio_timing_file(long_edit, version=1),
+                audio_timing_file(long_edit, version=1, tkhd_version=0),
+            ),
+            (
+                "movie duration overflows",
+                audio_timing_file(long_edit, version=1),
+                audio_timing_file(long_edit, version=1, mvhd_version=0),
+            ),
+        )
+        for message, source_bytes, target_bytes in cases:
+            with self.subTest(message=message):
+                source = self.write_mp4(source_bytes)
+                target = self.write_mp4(target_bytes)
+                with self.assertRaisesRegex(CORE.MediaError, message):
+                    MP4.restore_audio_edit_lists(source, target)
+                self.assertEqual(target.read_bytes(), target_bytes)
 
     def test_audio_edit_restoration_preserves_duration_header_with_identical_sample_timing(
         self,
