@@ -133,6 +133,8 @@ def hidden_files(directory: Path) -> set[str]:
 class BatchFaultCase(unittest.TestCase):
     """Subclasses build a batch in `self.directory` and publish it with `publish()`."""
 
+    maxDiff = None
+
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
@@ -147,9 +149,9 @@ class BatchFaultCase(unittest.TestCase):
     def publish(self, directory: Path) -> None:
         raise NotImplementedError
 
-    # Fault points (operation index, after) known to leave a mixed visible state.
-    # Each one is a documented finding; fixing it must remove the entry here.
-    known_unsafe: frozenset[tuple[int, bool]] = frozenset()
+    def caller_owned(self) -> set[str]:
+        """Hidden files the caller, not the publication function, must remove."""
+        return set()
 
     def expected_states(self) -> tuple[dict[str, bytes], dict[str, bytes], int]:
         before = self.fresh_directory("before")
@@ -162,29 +164,39 @@ class BatchFaultCase(unittest.TestCase):
         return snapshot(before), snapshot(after), len(recorder.calls)
 
     def assert_interrupt_leaves_old_or_new(self) -> None:
-        """Interrupt once before and once after every operation; visible files must be
-        all-old or all-new. Hidden temporaries/backups may remain (they hold no unique data
-        unless the visible state is mixed, which this check catches)."""
+        """Interrupt once before and once after every operation.
+
+        Visible files must be all-old or all-new, and no hidden file with content may be
+        left behind except caller-owned temporaries. An empty placeholder may remain when the
+        interrupt lands inside mkstemp itself: its name is not known yet, so nothing can
+        remove it, and it holds no data.
+        """
         old, new, operation_count = self.expected_states()
         self.assertGreater(operation_count, 0)
-        unsafe: dict[tuple[int, bool], str] = {}
+        unsafe: list[str] = []
+        leaked: list[str] = []
         for fail_at in range(operation_count):
             for after in (False, True):
                 directory = self.fresh_directory(f"run-{fail_at}-{int(after)}")
                 self.build(directory)
+                owned = self.caller_owned()
                 injector = FaultInjector(fail_at, after=after)
                 with self.subTest(fail_at=fail_at, after=after):
                     with self.assertRaises(KeyboardInterrupt), injector:
                         self.publish(directory)
                     self.assertTrue(injector.fired)
+                point = f"{'after' if after else 'before'} {injector.calls[fail_at]} #{fail_at}"
                 if snapshot(directory) not in (old, new):
-                    when = "after" if after else "before"
-                    unsafe[(fail_at, after)] = f"{when} {injector.calls[fail_at]} #{fail_at}"
-        self.assertEqual(
-            set(unsafe),
-            set(self.known_unsafe),
-            f"unsafe interrupt points changed: {sorted(unsafe.values())}",
-        )
+                    unsafe.append(point)
+                left = sorted(
+                    name
+                    for name in hidden_files(directory) - owned
+                    if (directory / name).stat().st_size
+                )
+                if left:
+                    leaked.append(f"{point}: {left}")
+        self.assertEqual(unsafe, [], "interrupt left a mixed or lost visible state")
+        self.assertEqual(leaked, [], "interrupt left hidden files with content")
 
 
 class TransformBatchFaultTests(BatchFaultCase):
@@ -213,6 +225,9 @@ class TransformBatchFaultTests(BatchFaultCase):
 
     def publish(self, directory: Path) -> None:
         operations.publish_transforms(self.prepared)
+
+    def caller_owned(self) -> set[str]:
+        return {item.temporary.name for item in self.prepared}
 
     def test_interrupt_at_each_step_leaves_old_or_new_batch(self) -> None:
         self.assert_interrupt_leaves_old_or_new()

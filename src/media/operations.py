@@ -921,15 +921,24 @@ def rollback_edit_backups(backups: Sequence[EditBackup]) -> list[str]:
 
 
 def remove_edit_backups(backups: Sequence[tuple[Path, Path]]) -> None:
+    # Backups are full copies; finish removing all of them before re-raising an interrupt.
+    interrupted: BaseException | None = None
     for _, backup in backups:
-        try:
-            backup.unlink(missing_ok=True)
-        except OSError as error:
-            status(
-                f"Warning: could not remove edit backup {backup}: {error}",
-                "warning",
-                stderr=True,
-            )
+        for _attempt in range(2):  # retry once when the removal itself was interrupted
+            try:
+                backup.unlink(missing_ok=True)
+            except OSError as error:
+                status(
+                    f"Warning: could not remove edit backup {backup}: {error}",
+                    "warning",
+                    stderr=True,
+                )
+            except BaseException as error:
+                interrupted = interrupted or error
+                continue
+            break
+    if interrupted is not None:
+        raise interrupted
 
 
 # os.link errors from filesystems without hard links (for example FAT and exFAT).
