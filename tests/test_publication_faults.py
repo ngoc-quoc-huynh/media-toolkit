@@ -261,6 +261,77 @@ class TransformBatchFaultTests(BatchFaultCase):
         self.assertFalse(self.prepared[0].target.path.exists())
         self.assertEqual(forced.target.path.read_bytes(), b"forced new output")
 
+    def test_interrupted_rollback_restores_the_rest_and_reports_the_backup(self) -> None:
+        directory = self.fresh_directory("interrupted-rollback")
+        self.build(directory)
+        forced, last = self.prepared[1], self.prepared[2]
+        with (
+            recorded_temporaries() as backups,
+            failing("link", OSError("link failed"), lambda _, target: target == last.target.path),
+            failing("replace", KeyboardInterrupt(), self.restoring(forced)),
+            self.assertRaises(MediaError) as raised,
+        ):
+            operations.publish_transforms(self.prepared)
+        [backup] = backups
+        self.assertEqual(
+            str(raised.exception),
+            "Transform publication failed: Could not publish new output; hard-link support is "
+            f"required: {last.target.path}: link failed\n"
+            f"Rollback also failed; retained backups:\n  - {forced.target.path}: rollback "
+            f"interrupted\nBackups: {backup}",
+        )
+        self.assertEqual(backup.read_bytes(), b"forced old output")
+        # Rollback continued past the interrupt and removed the first new output.
+        self.assertFalse(self.prepared[0].target.path.exists())
+
+    def test_interrupt_after_a_completed_restore_reports_only_what_is_left(self) -> None:
+        directory = self.fresh_directory("restored-then-interrupted")
+        self.build(directory)
+        first, forced, last = self.prepared
+        real_unlink = os.unlink
+
+        def unlink(path: object, *args: object, **kwargs: object) -> None:
+            if Path(str(path)) == first.target.path:
+                raise OSError("unlink failed")
+            real_unlink(path, *args, **kwargs)
+
+        with (
+            recorded_temporaries() as backups,
+            failing("link", OSError("link failed"), lambda _, target: target == last.target.path),
+            failing("replace", KeyboardInterrupt(), self.restoring(forced), after=True),
+            mock.patch.object(operations.os, "unlink", side_effect=unlink),
+            self.assertRaises(MediaError) as raised,
+        ):
+            operations.publish_transforms(self.prepared)
+        # The forced output was restored before the interrupt, so it and its backup are not listed.
+        self.assertEqual(
+            str(raised.exception),
+            "Transform publication failed: Could not publish new output; hard-link support is "
+            f"required: {last.target.path}: link failed\n"
+            "Rollback also failed; retained backups:\n  - unlink failed",
+        )
+        self.assertEqual(forced.target.path.read_bytes(), b"forced old output")
+        self.assertFalse(backups[0].exists())
+
+    def test_interrupt_with_failed_rollback_is_reported_as_interrupted(self) -> None:
+        directory = self.fresh_directory("interrupt-failed-rollback")
+        self.build(directory)
+        forced, last = self.prepared[1], self.prepared[2]
+        with (
+            recorded_temporaries() as backups,
+            failing("link", KeyboardInterrupt(), lambda _, target: target == last.target.path),
+            failing("replace", OSError("restore failed"), self.restoring(forced)),
+            self.assertRaises(MediaError) as raised,
+        ):
+            operations.publish_transforms(self.prepared)
+        self.assertEqual(
+            str(raised.exception),
+            "Transform publication failed: interrupted\n"
+            "Rollback also failed; retained backups:\n  - restore failed\n"
+            f"Backups: {backups[0]}",
+        )
+        self.assertIsInstance(raised.exception.__cause__, KeyboardInterrupt)
+
     def test_output_appearing_mid_batch_rolls_back_and_keeps_the_intruder(self) -> None:
         directory = self.fresh_directory("race")
         self.build(directory)
@@ -653,6 +724,81 @@ class PublicationRefusalTests(unittest.TestCase):
         )
         self.assertEqual(first.read_bytes(), b"written by another app")
         self.assertEqual(prepared[1].path.read_bytes(), b"second.jpg old")
+
+
+class BackupCleanupTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.backups = []
+        for name in ("a", "b", "c"):
+            backup = self.directory / f".{name}.media-backup.jpg"
+            backup.write_bytes(b"full-size copy")
+            self.backups.append(backup)
+
+    def test_interrupt_while_warning_still_removes_the_other_backups(self) -> None:
+        real_unlink = os.unlink
+        first = self.backups[0]
+
+        def unlink(path: object, *args: object, **kwargs: object) -> None:
+            if Path(str(path)) == first:
+                raise PermissionError("locked")
+            real_unlink(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(operations.os, "unlink", side_effect=unlink),
+            mock.patch.object(operations, "status", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            operations.remove_backups(self.backups)
+        self.assertEqual(hidden_files(self.directory), {first.name})
+
+    def test_backups_left_behind_are_reported_in_one_warning(self) -> None:
+        real_unlink = os.unlink
+        locked, interrupted, _ = self.backups
+        interrupt = KeyboardInterrupt()
+
+        def unlink(path: object, *args: object, **kwargs: object) -> None:
+            if Path(str(path)) == locked:
+                raise PermissionError("locked")
+            if Path(str(path)) == interrupted:
+                raise interrupt
+            real_unlink(path, *args, **kwargs)
+
+        with (
+            mock.patch.object(operations.os, "unlink", side_effect=unlink),
+            mock.patch.object(operations, "status") as status,
+            self.assertRaises(KeyboardInterrupt) as raised,
+        ):
+            operations.remove_backups(self.backups)
+        self.assertIs(raised.exception, interrupt)
+        self.assertEqual(hidden_files(self.directory), {locked.name, interrupted.name})
+        status.assert_called_once_with(
+            f"Warning: could not remove backups:\n  - {locked}: locked\n"
+            f"  - {interrupted}: removal interrupted",
+            "warning",
+            stderr=True,
+        )
+
+    def test_backup_removed_before_the_interrupt_is_not_reported(self) -> None:
+        real_unlink = os.unlink
+        second = self.backups[1]
+
+        def unlink(path: object, *args: object, **kwargs: object) -> None:
+            # Both attempts are interrupted, the first right after removing the file.
+            try:
+                real_unlink(path, *args, **kwargs)
+            finally:
+                if Path(str(path)) == second:
+                    raise KeyboardInterrupt
+
+        with (
+            mock.patch.object(operations.os, "unlink", side_effect=unlink),
+            mock.patch.object(operations, "status") as status,
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            operations.remove_backups(self.backups)
+        self.assertEqual(hidden_files(self.directory), set())
+        status.assert_not_called()
 
 
 class DiskFullTests(unittest.TestCase):

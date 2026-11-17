@@ -643,17 +643,23 @@ def publish_transforms(prepared: Sequence[PreparedTransform]) -> None:
                     output.unlink()
             except (OSError, MediaError) as rollback_error:
                 rollback_errors.append(str(rollback_error))
+            except BaseException:
+                # After a second interrupt, roll back the rest and report what is left: the backup
+                # until it is restored, or a new output until it is removed.
+                if os.path.lexists(backup_paths.get(output, output)):
+                    rollback_errors.append(f"{output}: rollback interrupted")
         if rollback_errors:
+            retained = [str(backup) for _, backup in backups if os.path.lexists(backup)]
             raise MediaError(
-                f"Transform publication failed: {error}\nRollback also failed; retained backups:\n  - "
+                f"Transform publication failed: {str(error) or 'interrupted'}\n"
+                "Rollback also failed; retained backups:\n  - "
                 + ERROR_LIST_SEPARATOR.join(rollback_errors)
-                + "\nBackups: "
-                + ", ".join(str(backup) for _, backup in backups)
+                + (f"\nBackups: {', '.join(retained)}" if retained else "")
             ) from error
-        remove_edit_backups(backups)
+        remove_backups([backup for _, backup in backups])
         raise
     else:
-        remove_edit_backups(backups)
+        remove_backups([backup for _, backup in backups])
 
 
 @contextmanager
@@ -912,23 +918,33 @@ def rollback_edit_backups(backups: Sequence[EditBackup]) -> list[str]:
     return errors
 
 
-def remove_edit_backups(backups: Sequence[tuple[Path, Path]]) -> None:
-    # Backups are full copies; finish removing all of them before re-raising an interrupt.
+def remove_backups(backups: Sequence[Path]) -> None:
+    # Backups are full copies; attempt every removal before warning or re-raising an interrupt.
     interrupted: BaseException | None = None
-    for _, backup in backups:
+    retained: list[str] = []
+    for backup in backups:
         for _attempt in range(2):  # retry once when the removal itself was interrupted
             try:
                 backup.unlink(missing_ok=True)
             except OSError as error:
-                status(
-                    f"Warning: could not remove edit backup {backup}: {error}",
-                    "warning",
-                    stderr=True,
-                )
+                retained.append(f"{backup}: {error}")
             except BaseException as error:
                 interrupted = interrupted or error
                 continue
             break
+        else:
+            # The interrupt may land after the file is already gone.
+            if os.path.lexists(backup):
+                retained.append(f"{backup}: removal interrupted")
+    if retained:
+        # One call, so a further interrupt cannot drop some of the warnings.
+        status(
+            "Warning: could not remove backups:"
+            + ERROR_LIST_SEPARATOR
+            + ERROR_LIST_SEPARATOR.join(retained),
+            "warning",
+            stderr=True,
+        )
     if interrupted is not None:
         raise interrupted
 
@@ -977,7 +993,7 @@ def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
             raise
         raise MediaError(f"Edit publication failed: {error}") from error
     else:
-        remove_edit_backups([(item.path, item.backup) for item in backups])
+        remove_backups([item.backup for item in backups])
     finally:
         for item in prepared:
             item.temporary.unlink(missing_ok=True)
