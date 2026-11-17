@@ -5,10 +5,11 @@ metadata and Xiaomi/Android MP4 atoms, verifies every result, and publishes chan
 
 ## Prerequisites
 
-- Project tool versions from `mise.toml` (Python, uv, FFmpeg, FFprobe, and qt-faststart).
+- Project tool versions from `mise.toml` (Python, uv, FFmpeg, FFprobe, qt-faststart, ExifTool, and Bento4
+  `mp4extract`/`mp4edit` for Xiaomi/Android MP4 metadata). Checks run against these pinned versions.
 - A C compiler (`cc`) to build qt-faststart from the official FFmpeg source archive during `mise install`.
-- ExifTool.
-- Bento4 `mp4extract` and `mp4edit` for Xiaomi/Android MP4 metadata.
+- Perl for ExifTool.
+- For the installed command outside mise, `make install` also installs ExifTool and Bento4 with Homebrew.
 
 Install the project tool versions defined in [`mise.toml`](mise.toml), then install the command:
 
@@ -170,6 +171,9 @@ make check
 
 Tests are grouped by responsibility; run one file with
 `PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_video_probe.py'`.
+
+Renovate does not update the `http:` tools (qt-faststart, ExifTool, and Bento4). To bump one, change its
+`version` and `checksum` in `mise.toml`, then run `mise lock`.
 
 Set `MEDIA_XIAOMI_FIXTURE` to a Xiaomi MP4 to include the opt-in preservation integration test.
 
