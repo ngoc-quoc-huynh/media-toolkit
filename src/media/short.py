@@ -1,7 +1,5 @@
 """Direct script-style metadata interface for the media command."""
 
-from __future__ import annotations
-
 import argparse
 from collections.abc import Sequence
 from pathlib import Path

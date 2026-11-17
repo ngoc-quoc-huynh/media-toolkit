@@ -1,7 +1,5 @@
 """Small, dependency-free terminal styling; redirected results stay plain."""
 
-from __future__ import annotations
-
 import math
 import os
 import shutil

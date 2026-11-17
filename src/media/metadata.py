@@ -1,7 +1,5 @@
 """ExifTool metadata operations and exact Xiaomi atom restoration."""
 
-from __future__ import annotations
-
 import datetime as dt
 import filecmp
 import hashlib
@@ -10,10 +8,11 @@ import math
 import os
 import re
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, BinaryIO, Iterable
+from typing import Any, BinaryIO
 
 from .core import MediaError, media_kind, require_tool, run
 from .mp4 import Box, Mp4Layout, box_hash, direct_boxes, mp4_layout

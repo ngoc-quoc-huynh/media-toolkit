@@ -1,7 +1,5 @@
 """Video probing, preservation verification, and fixed HEVC policy."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 import math
@@ -9,11 +7,11 @@ import re
 import shlex
 import subprocess
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from .console import frame_progress, stage, status
 from .core import MediaError, media_kind, require_file, require_tool, run

@@ -1,13 +1,11 @@
 #!/usr/bin/env python3
 """Command-line parsing and orchestration for the media command."""
 
-from __future__ import annotations
-
 import argparse
 import sys
+from collections.abc import Sequence
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Sequence
 
 from .console import OUTPUT_HELP, status
 from .core import MediaError, media_kind, require_file

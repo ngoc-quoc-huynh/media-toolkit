@@ -1,13 +1,11 @@
 """Shared media types, path validation, and external-tool execution."""
 
-from __future__ import annotations
-
 import os
 import shlex
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 IMAGE_EXTENSIONS = {".heic", ".jpeg", ".jpg", ".png", ".webp"}
 VIDEO_EXTENSIONS = {".m4v", ".mov", ".mp4"}

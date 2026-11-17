@@ -1,7 +1,5 @@
 """Atomic media transforms, publication, editing, and archive commands."""
 
-from __future__ import annotations
-
 import errno
 import os
 import re

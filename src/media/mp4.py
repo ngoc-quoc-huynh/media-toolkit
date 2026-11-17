@@ -1,15 +1,14 @@
 """MP4 box parsing, Xiaomi atom detection, and display rotation."""
 
-from __future__ import annotations
-
 import hashlib
 import math
 import os
 import re
 import struct
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO, Sequence
+from typing import Any, BinaryIO
 
 from .core import VIDEO_EXTENSIONS, MediaError
 
