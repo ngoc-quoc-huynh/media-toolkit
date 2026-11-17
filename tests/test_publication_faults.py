@@ -232,6 +232,35 @@ class TransformBatchFaultTests(BatchFaultCase):
     def test_interrupt_at_each_step_leaves_old_or_new_batch(self) -> None:
         self.assert_interrupt_leaves_old_or_new()
 
+    @staticmethod
+    def restoring(item: operations.PreparedTransform) -> Callable[[Path, Path], bool]:
+        """Match the rollback's replace of `item`'s output, not its publication."""
+        return lambda source, target: target == item.target.path and source != item.temporary
+
+    def test_failed_rollback_is_reported_and_keeps_the_backup(self) -> None:
+        directory = self.fresh_directory("rollback")
+        self.build(directory)
+        forced, last = self.prepared[1], self.prepared[2]
+        with (
+            recorded_temporaries() as backups,
+            failing("link", OSError("link failed"), lambda _, target: target == last.target.path),
+            failing("replace", OSError("restore failed"), self.restoring(forced)),
+            self.assertRaises(MediaError) as raised,
+        ):
+            operations.publish_transforms(self.prepared)
+        [backup] = backups
+        self.assertEqual(
+            str(raised.exception),
+            "Transform publication failed: Could not publish new output; hard-link support is "
+            f"required: {last.target.path}: link failed\n"
+            "Rollback also failed; retained backups:\n  - restore failed\n"
+            f"Backups: {backup}",
+        )
+        self.assertEqual(backup.read_bytes(), b"forced old output")
+        # The first new output was rolled back; the forced output holds the new bytes.
+        self.assertFalse(self.prepared[0].target.path.exists())
+        self.assertEqual(forced.target.path.read_bytes(), b"forced new output")
+
     def test_output_appearing_mid_batch_rolls_back_and_keeps_the_intruder(self) -> None:
         directory = self.fresh_directory("race")
         self.build(directory)
@@ -498,6 +527,49 @@ class PublicationRefusalTests(unittest.TestCase):
                 operations.PreparedEdit(path, temporary, operations.file_identity(path))
             )
         return prepared
+
+    def test_file_changed_after_preparation_is_not_published(self) -> None:
+        prepared = self.prepared_edits()
+        second = prepared[1].path
+        second.write_bytes(b"edited elsewhere")
+        with (
+            mock.patch.object(operations.os, "replace", wraps=os.replace) as replace,
+            self.assertRaisesRegex(MediaError, f"File changed before publication: {second}"),
+        ):
+            operations.publish_edits(prepared)
+        # The changed file is refused before it is moved, not moved and then restored.
+        self.assertNotIn(second, [Path(call.args[0]) for call in replace.call_args_list])
+        self.assertEqual(
+            snapshot(self.directory),
+            {
+                "first.jpg": b"first.jpg old",
+                "second.jpg": b"edited elsewhere",
+            },
+        )
+        self.assertEqual(hidden_files(self.directory), set())
+
+    def test_failed_rollback_is_reported_and_keeps_the_backup(self) -> None:
+        prepared = self.prepared_edits()
+        first, second = (item.path for item in prepared)
+        with (
+            recorded_temporaries() as backups,
+            failing(
+                "link", OSError("publish failed"), lambda source, _: source == prepared[1].temporary
+            ),
+            failing("replace", OSError("restore failed"), lambda _, target: target == first),
+            self.assertRaises(MediaError) as raised,
+        ):
+            operations.publish_edits(prepared)
+        # The original survives in the retained backup, which the error names.
+        first_backup, second_backup = backups
+        self.assertEqual(first_backup.read_bytes(), b"first.jpg old")
+        self.assertFalse(second_backup.exists())
+        self.assertEqual(
+            str(raised.exception),
+            "Edit publication failed: publish failed\nRollback also failed:\n"
+            f"  - {first}: restore failed (original kept at {first_backup})",
+        )
+        self.assertEqual(second.read_bytes(), b"second.jpg old")
 
     def test_touched_placeholder_never_replaces_the_original(self) -> None:
         prepared = self.prepared_edits()

@@ -169,6 +169,16 @@ class PathSafetyTests(unittest.TestCase):
         with self.assertRaises(CORE.MediaError):
             operations.validate_output_path(self.source.resolve(), symlink, True)
 
+    def test_output_must_be_a_regular_file_in_an_existing_directory(self) -> None:
+        folder = self.directory / "folder.mp4"
+        folder.mkdir()
+        with self.assertRaisesRegex(CORE.MediaError, "Output is not a regular file"):
+            operations.validate_output_path(self.source.resolve(), folder, True)
+        with self.assertRaisesRegex(CORE.MediaError, "Output directory does not exist"):
+            operations.validate_output_path(
+                self.source.resolve(), self.directory / "missing" / "o.mp4", False
+            )
+
     def test_temporary_output_exists_for_cleanup(self) -> None:
         temporary = operations.temporary_output(self.directory / "output.mp4")
         self.addCleanup(temporary.unlink, missing_ok=True)
