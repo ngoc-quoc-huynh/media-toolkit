@@ -1,4 +1,7 @@
-"""Direct script-style metadata interface for the media command."""
+"""Default `media` interface, used when the first argument is not a subcommand (see `cli.main`).
+
+README documents its options as primary usage, so renaming or removing one is a breaking change.
+"""
 
 import argparse
 from collections.abc import Sequence
