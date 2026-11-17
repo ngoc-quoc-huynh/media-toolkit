@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import contextlib
 import io
-import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from helpers import requires_tools
 
 from media import core, metadata, operations
 
@@ -93,7 +94,7 @@ class XiaomiTemporaryTests(unittest.TestCase):
             self.assertEqual(list(target.parent.iterdir()), [target])
 
 
-@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("exiftool"), "Media tools unavailable")
+@requires_tools("ffmpeg", "exiftool")
 class ImageMetadataCopyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -159,7 +160,7 @@ class ImageMetadataCopyTests(unittest.TestCase):
         operations.metadata_copy(source, target)
         self.assertEqual(metadata.image_geometry(target), before)
 
-    @unittest.skipUnless(shutil.which("sips"), "sips unavailable for synthetic HEIC fixture")
+    @requires_tools("sips", platform="darwin")
     def test_copy_keeps_heic_container_rotation(self) -> None:
         source = self.make_image("source.jpg", "64x48")
         base = self.make_image("base.png", "32x24")

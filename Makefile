@@ -5,6 +5,11 @@ PYTHON ?= python3
 check:
 	ruff check src tests
 	ruff format --check src tests
+	@status=0; grep -rnE --include='test_*.py' --exclude=test_xiaomi.py \
+		'unittest\.skip|skipTest|SkipTest|from unittest import .*skip' tests || status=$$?; \
+	if [ $$status -eq 0 ]; then \
+		echo "Use helpers.requires_tools/make_symlink instead of skipping tests" >&2; exit 1; \
+	elif [ $$status -gt 1 ]; then exit $$status; fi
 	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src $(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src $(PYTHON) -m media --help >/dev/null
 

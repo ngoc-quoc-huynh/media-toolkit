@@ -13,7 +13,7 @@ from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
-from helpers import box, pad_mp4
+from helpers import box, pad_mp4, requires_tools
 
 import media.metadata as METADATA
 import media.mp4 as MP4
@@ -21,7 +21,7 @@ import media.operations as OPERATIONS
 import media.video as VIDEO
 
 
-@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is unavailable")
+@requires_tools("ffmpeg", "ffprobe")
 class VideoIntegrationTests(unittest.TestCase):
     def test_real_frame_scan_reports_progress_without_changing_timings(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -62,7 +62,7 @@ class VideoIntegrationTests(unittest.TestCase):
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(source.read_bytes(), original)
 
-    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    @requires_tools("exiftool")
     def test_conversions_preserve_audio_duration_header_beyond_sample_table_total(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source.mov"
@@ -115,7 +115,7 @@ class VideoIntegrationTests(unittest.TestCase):
                     self.assertEqual(VIDEO.remux_packet_digests(target, (1,)), packets)
                     self.assertEqual(source.read_bytes(), original)
 
-    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    @requires_tools("exiftool")
     def test_directory_transforms_preserve_synthetic_videos_and_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -182,7 +182,7 @@ class VideoIntegrationTests(unittest.TestCase):
                             )
             self.assertFalse(list(root.rglob(".*.media-*")))
 
-    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    @requires_tools("exiftool")
     def test_mov_conversions_preserve_delayed_aac_priming_and_variable_video_timing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mov"
@@ -327,7 +327,7 @@ class VideoIntegrationTests(unittest.TestCase):
             self.assertEqual(VIDEO.remux_packet_digests(path, (1, 2), stream_specifier="a"), full)
             self.assertEqual(VIDEO.remux_packet_digests(path, (1,)), full[:1])
 
-    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    @requires_tools("exiftool")
     def test_remux_sets_rotation_without_reencoding(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
@@ -381,6 +381,7 @@ class VideoIntegrationTests(unittest.TestCase):
                 VIDEO.remux_packet_digests(output, VIDEO.stream_indexes(output_probe)),
             )
 
+    @requires_tools("exiftool")
     def test_already_faststart_remux_copies_file_and_skips_directory(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
@@ -420,10 +421,7 @@ class VideoIntegrationTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), original)
             self.assertEqual(output.read_bytes(), original)
 
-    @unittest.skipUnless(
-        shutil.which("qt-faststart") and shutil.which("exiftool"),
-        "qt-faststart or ExifTool is unavailable",
-    )
+    @requires_tools("qt-faststart", "exiftool")
     def test_non_faststart_mp4_remux_relocates_container_without_packet_rewrite(
         self,
     ) -> None:
@@ -472,10 +470,7 @@ class VideoIntegrationTests(unittest.TestCase):
                 VIDEO.remux_packet_digests(output, VIDEO.stream_indexes(output_probe)),
             )
 
-    @unittest.skipUnless(
-        shutil.which("exiftool") and shutil.which("mp4extract") and shutil.which("mp4edit"),
-        "ExifTool or Bento4 is unavailable",
-    )
+    @requires_tools("exiftool", "mp4extract", "mp4edit")
     def test_udta_only_xiaomi_atom_survives_remux(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -527,7 +522,7 @@ class VideoIntegrationTests(unittest.TestCase):
                     self.assertEqual(source.read_bytes(), source_bytes)
                     self.assertEqual(list(destination.iterdir()), [output])
 
-    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    @requires_tools("exiftool")
     def test_hevc_conversion_preserves_audio_and_timing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
@@ -582,7 +577,7 @@ class VideoIntegrationTests(unittest.TestCase):
             self.assertEqual(streams[1]["codec_name"], "aac")
             VIDEO.verify_files(source, output, max_long_edge=32)
 
-    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    @requires_tools("exiftool")
     def test_hevc_conversion_preserves_variable_frame_timing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
@@ -633,7 +628,7 @@ class VideoIntegrationTests(unittest.TestCase):
                 [frame.timestamp for frame in source_frames],
             )
 
-    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    @requires_tools("exiftool")
     def test_hevc_downscale_allows_hevc_source(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
@@ -701,7 +696,7 @@ class VideoIntegrationTests(unittest.TestCase):
                     self.assertEqual(VIDEO.effective_dimensions(output_stream), (32, 24))
                     self.assertEqual(source.read_bytes(), source_bytes)
 
-    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    @requires_tools("exiftool")
     def test_scaled_hevc_normalizes_anamorphic_video(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
@@ -757,7 +752,7 @@ class VideoIntegrationTests(unittest.TestCase):
             self.assertEqual(VIDEO.sample_aspect_ratio(output_stream), Fraction(1))
             VIDEO.verify_files(source, output, max_long_edge=96)
 
-    @unittest.skipUnless(shutil.which("exiftool"), "ExifTool is unavailable")
+    @requires_tools("exiftool")
     def test_video_remux_preserves_one_gps_representation(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"

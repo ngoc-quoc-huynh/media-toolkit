@@ -171,6 +171,10 @@ Tests are grouped by responsibility; run one file with
 
 Set `MEDIA_XIAOMI_FIXTURE` to a Xiaomi MP4 to include the opt-in preservation integration test.
 
+Integration tests skip when FFmpeg, ExifTool, Bento4, qt-faststart, or symlink support is missing.
+Set `MEDIA_REQUIRE_TOOLS=1` (as CI does) to turn those skips into failures; only the Xiaomi fixture test and
+macOS-only `sips` HEIC tests may still skip. Mark new tool-dependent tests with `helpers.requires_tools`.
+
 ### Commit messages
 
 Use Conventional Commits (`type: summary` or `type(scope): summary`) with a short

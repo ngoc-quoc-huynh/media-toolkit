@@ -3,11 +3,12 @@ from __future__ import annotations
 import contextlib
 import io
 import os
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+from helpers import requires_tools
 
 import media.cli as MEDIA
 import media.core as CORE
@@ -257,9 +258,7 @@ class ExtensionFixTests(unittest.TestCase):
         self.assertEqual(second.read_bytes(), b"second")
 
 
-@unittest.skipUnless(
-    shutil.which("ffmpeg") and shutil.which("exiftool"), "FFmpeg/ExifTool unavailable"
-)
+@requires_tools("ffmpeg", "exiftool")
 class ExtensionIntegrationTests(unittest.TestCase):
     def test_validation_moves_failed_image_without_changing_bytes_or_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

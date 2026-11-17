@@ -3,13 +3,14 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
-import shutil
 import struct
 import tempfile
 import unittest
 import zlib
 from pathlib import Path
 from unittest import mock
+
+from helpers import requires_tools
 
 from media import cli, core, metadata, operations, video
 
@@ -101,7 +102,7 @@ class PngChunkTests(unittest.TestCase):
             metadata.validate_image_rotation_metadata({"File:Main:MIMEType": "image/apng"})
 
 
-@unittest.skipUnless(shutil.which("exiftool"), "ExifTool unavailable")
+@requires_tools("exiftool")
 class PngPreservationIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()

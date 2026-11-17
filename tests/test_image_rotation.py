@@ -8,6 +8,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from helpers import requires_tools
+
 from media import cli, core, metadata, short, video
 
 
@@ -162,9 +164,7 @@ class ImageRotationTests(unittest.TestCase):
                 )
 
 
-@unittest.skipUnless(
-    shutil.which("ffmpeg") and shutil.which("exiftool"), "FFmpeg/ExifTool unavailable"
-)
+@requires_tools("ffmpeg", "exiftool")
 class ImageRotationIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
@@ -246,7 +246,7 @@ class ImageRotationIntegrationTests(unittest.TestCase):
             with self.subTest(extension=extension):
                 self.check_rotations(self.make_image(extension))
 
-    @unittest.skipUnless(shutil.which("sips"), "sips unavailable for synthetic HEIC fixture")
+    @requires_tools("sips", platform="darwin")
     def test_heic_rotates_both_container_and_exif(self) -> None:
         self.check_rotations(self.make_image(".heic"))
 
