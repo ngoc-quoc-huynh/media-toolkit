@@ -824,11 +824,11 @@ def matching_hevc_duration_delta(
     target_stream_duration = numeric_time(target_video.get("duration"))
     source_format_duration = numeric_time(source_probe.get("format", {}).get("duration"))
     target_format_duration = numeric_time(target_probe.get("format", {}).get("duration"))
-    if None in (
-        source_stream_duration,
-        target_stream_duration,
-        source_format_duration,
-        target_format_duration,
+    if (
+        source_stream_duration is None
+        or target_stream_duration is None
+        or source_format_duration is None
+        or target_format_duration is None
     ):
         return None
 
@@ -1220,15 +1220,16 @@ def _remux_stream_duration_is_proven(
         field != "duration"
         or remux_packet_proof is None
         or position >= len(remux_packet_proof)
-        or remux_packet_proof[position] is None
         or not (mode == "remux" or source_type != "video")
     ):
         return False
+    proof = remux_packet_proof[position]
     return (
-        proven_remux_duration_delta(
+        proof is not None
+        and proven_remux_duration_delta(
             source,
             target,
-            remux_packet_proof[position],
+            proof,
         )
         is not None
     )
@@ -1364,19 +1365,20 @@ def _compare_probe_format_duration(
         rel_tol=0.0,
         abs_tol=TIMING_ROUNDING_TOLERANCE,
     )
+    expected_delta = (
+        hevc_duration_proof.format_delta
+        if hevc_duration_proof is not None
+        else allowed_hevc_duration_delta
+    )
     if (
         not duration_matches
         and mode == "hevc"
         and target_duration is not None
-        and (allowed_hevc_duration_delta is not None or hevc_duration_proof is not None)
+        and expected_delta is not None
     ):
         duration_matches = math.isclose(
             target_duration - source_duration,
-            (
-                hevc_duration_proof.format_delta
-                if hevc_duration_proof is not None
-                else allowed_hevc_duration_delta
-            ),
+            expected_delta,
             rel_tol=0.0,
             abs_tol=TIMING_ROUNDING_TOLERANCE,
         )
@@ -1473,7 +1475,8 @@ def _expected_gps_value(
     source_meta: dict[str, Any], overrides: Overrides
 ) -> tuple[float, float] | None:
     if overrides.gps is not None:
-        return tuple(map(float, parse_gps(overrides.gps)))
+        latitude, longitude = parse_gps(overrides.gps)
+        return float(latitude), float(longitude)
     return gps_value(source_meta)
 
 
@@ -1566,7 +1569,7 @@ def _compare_video_date_metadata(
     source_meta: dict[str, Any],
     target_meta: dict[str, Any],
     kind: str,
-    overrides: Overrides,
+    date: str,
 ) -> list[str]:
     actual_dates = date_values(target_meta, kind)
     required_names = {"CreateDate", "TrackCreateDate", "MediaCreateDate"}
@@ -1578,7 +1581,7 @@ def _compare_video_date_metadata(
         if not values:
             errors.append(f"Video date representation is missing: {name}")
         for value in values:
-            if not is_expected_capture_date(value, overrides.date, kind):
+            if not is_expected_capture_date(value, date, kind):
                 errors.append(f"Video date differs in {name}: {value}")
     return errors
 
@@ -1604,7 +1607,7 @@ def _compare_capture_date_metadata(
     if kind == "image":
         errors.extend(_compare_image_date_metadata(source_meta, target_meta, expected_date))
     else:
-        errors.extend(_compare_video_date_metadata(source_meta, target_meta, kind, overrides))
+        errors.extend(_compare_video_date_metadata(source_meta, target_meta, kind, overrides.date))
     return errors
 
 
@@ -2070,9 +2073,10 @@ def expected_hevc_dimensions(
         return width, height
     display_width, display_height = hevc_display_dimensions(source_stream)
     scale = min(Fraction(1), Fraction(max_long_edge) / max(display_width, display_height))
-    return tuple(
+    width, height = (
         max(2, math.floor(value * scale / 2) * 2) for value in (display_width, display_height)
     )
+    return width, height
 
 
 def hevc_display_dimensions(source_stream: dict[str, Any]) -> tuple[Fraction, Fraction]:

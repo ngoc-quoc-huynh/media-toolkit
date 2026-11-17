@@ -252,7 +252,7 @@ def command_main(argv: Sequence[str]) -> int:
         with output_context as output_directory:
             transform(
                 source,
-                output_directory / source.name if args.output is None else args.output,
+                output_directory / source.name if output_directory is not None else args.output,
                 mode=args.command,
                 overrides=overrides_from_args(args),
                 force=args.force,

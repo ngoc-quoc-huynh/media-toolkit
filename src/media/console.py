@@ -62,7 +62,7 @@ def frame_progress(
     def render(count: int, now: float) -> None:
         elapsed = max(0.0, now - started)
         processed = latest_seconds
-        total = None
+        total: float | None = None
         if total_frames is not None and total_frames > 0:
             processed, total = count, total_frames
         elif (

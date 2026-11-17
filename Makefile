@@ -5,6 +5,7 @@ PYTHON ?= python3
 check:
 	ruff check src tests
 	ruff format --check src tests
+	mypy
 	@status=0; grep -rnE --include='test_*.py' --exclude=test_xiaomi.py \
 		'unittest\.skip|skipTest|SkipTest|from unittest import .*skip' tests || status=$$?; \
 	if [ $$status -eq 0 ]; then \

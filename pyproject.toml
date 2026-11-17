@@ -19,6 +19,12 @@ where = ["src"]
 [tool.setuptools.dynamic]
 version = {attr = "media.__version__"}
 
+[tool.mypy]
+python_version = "3.14"
+files = ["src"]
+check_untyped_defs = true
+warn_unused_ignores = true
+
 [tool.ruff]
 target-version = "py314"
 line-length = 100
