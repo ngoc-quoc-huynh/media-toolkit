@@ -44,12 +44,13 @@ class XiaomiRestoreRefusalTests(TemporaryDirectoryTestCase):
         return mp4_layout(self.write("layout.mp4", mp4(*children)))
 
     def test_multiple_direct_atoms_are_refused(self) -> None:
-        for kind, children in (("udta", (UDTA, UDTA)), ("meta", (META, META))):
-            with (
-                self.subTest(kind=kind),
-                self.assertRaisesRegex(MediaError, f"Multiple direct moov/{kind} boxes"),
-            ):
-                METADATA.restorable_xiaomi_atoms(self.layout(*children), self.layout())
+        for kind, atom in (("udta", UDTA), ("meta", META)):
+            for side in ("source", "target"):
+                with self.subTest(kind=kind, side=side):
+                    single, double = self.layout(atom), self.layout(atom, atom)
+                    source, target = (double, single) if side == "source" else (single, double)
+                    with self.assertRaisesRegex(MediaError, f"Multiple direct moov/{kind} boxes"):
+                        METADATA.restorable_xiaomi_atoms(source, target)
 
     def test_detected_metadata_without_moov_atom_is_refused(self) -> None:
         with self.assertRaisesRegex(MediaError, "without a restorable moov atom"):
@@ -113,7 +114,7 @@ class FinalXiaomiVerificationTests(TemporaryDirectoryTestCase):
     def baseline(self, content: bytes) -> METADATA.AtomBaseline:
         path = self.write("baseline.mp4", content)
         layout = mp4_layout(path)
-        hashes = {kind: box_hash(path, direct_boxes(layout, kind)[0]) for kind in ("udta",)}
+        hashes = {"udta": box_hash(path, direct_boxes(layout, "udta")[0])}
         return METADATA.AtomBaseline(hashes, frozenset(), False)
 
     def test_final_output_missing_an_atom_is_refused(self) -> None:

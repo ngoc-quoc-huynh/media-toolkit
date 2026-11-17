@@ -8,7 +8,7 @@ import re
 import sys
 import tempfile
 import unittest
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from unittest import mock
 
@@ -18,13 +18,26 @@ from media import cli
 from media.core import MediaError
 
 # Filesystem operations the publication paths use to create, replace, and remove files.
-# Path.unlink delegates to os.unlink, so wrapping os.unlink covers both.
+# Path.unlink delegates to os.unlink, so wrapping os.unlink covers both. These patches are
+# process-wide: keep injected runs single-threaded and do test-side file work outside them.
 FAULT_TARGETS: tuple[tuple[object, str], ...] = (
     (operations.os, "link"),
     (operations.os, "replace"),
     (operations.os, "unlink"),
     (operations.tempfile, "mkstemp"),
 )
+
+
+def prepared_edits(directory: Path, names: Sequence[str]) -> list[operations.PreparedEdit]:
+    """Files holding "<name> old" with verified temporaries holding "<name> new"."""
+    prepared = []
+    for name in names:
+        path = directory / name
+        path.write_bytes(f"{name} old".encode())
+        temporary = operations.temporary_output(path)
+        temporary.write_bytes(f"{name} new".encode())
+        prepared.append(operations.PreparedEdit(path, temporary, operations.file_identity(path)))
+    return prepared
 
 
 @contextlib.contextmanager
@@ -185,7 +198,8 @@ class BatchFaultCase(unittest.TestCase):
                     with self.assertRaises(KeyboardInterrupt), injector:
                         self.publish(directory)
                     self.assertTrue(injector.fired)
-                point = f"{'after' if after else 'before'} {injector.calls[fail_at]} #{fail_at}"
+                operation = injector.calls[fail_at] if fail_at < len(injector.calls) else "?"
+                point = f"{'after' if after else 'before'} {operation} #{fail_at}"
                 if snapshot(directory) not in (old, new):
                     unsafe.append(point)
                 left = sorted(
@@ -358,15 +372,7 @@ class EditBatchFaultTests(BatchFaultCase):
     names = ("first.jpg", "second.jpg", "third.jpg")
 
     def build(self, directory: Path) -> None:
-        self.prepared: list[operations.PreparedEdit] = []
-        for name in self.names:
-            path = directory / name
-            path.write_bytes(f"{name} old".encode())
-            temporary = operations.temporary_output(path)
-            temporary.write_bytes(f"{name} new".encode())
-            self.prepared.append(
-                operations.PreparedEdit(path, temporary, operations.file_identity(path))
-            )
+        self.prepared = prepared_edits(directory, self.names)
 
     def publish(self, directory: Path) -> None:
         operations.publish_edits(self.prepared)
@@ -393,7 +399,9 @@ class EditBatchFaultTests(BatchFaultCase):
 
         with (
             mock.patch.object(operations.os, "replace", side_effect=swap_before_backup),
-            self.assertRaisesRegex(MediaError, f"File changed before publication: {target}"),
+            self.assertRaisesRegex(
+                MediaError, f"File changed before publication: {re.escape(str(target))}"
+            ),
         ):
             operations.publish_edits(self.prepared)
         self.assertTrue(swapped)
@@ -588,16 +596,7 @@ class PublicationRefusalTests(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
     def prepared_edits(self) -> list[operations.PreparedEdit]:
-        prepared = []
-        for name in ("first.jpg", "second.jpg"):
-            path = self.directory / name
-            path.write_bytes(f"{name} old".encode())
-            temporary = operations.temporary_output(path)
-            temporary.write_bytes(f"{name} new".encode())
-            prepared.append(
-                operations.PreparedEdit(path, temporary, operations.file_identity(path))
-            )
-        return prepared
+        return prepared_edits(self.directory, ("first.jpg", "second.jpg"))
 
     def test_file_changed_after_preparation_is_not_published(self) -> None:
         prepared = self.prepared_edits()
@@ -605,7 +604,9 @@ class PublicationRefusalTests(unittest.TestCase):
         second.write_bytes(b"edited elsewhere")
         with (
             mock.patch.object(operations.os, "replace", wraps=os.replace) as replace,
-            self.assertRaisesRegex(MediaError, f"File changed before publication: {second}"),
+            self.assertRaisesRegex(
+                MediaError, f"File changed before publication: {re.escape(str(second))}"
+            ),
         ):
             operations.publish_edits(prepared)
         # The changed file is refused before it is moved, not moved and then restored.
@@ -845,22 +846,15 @@ class DiskFullTests(unittest.TestCase):
         self.assertEqual(hidden_files(self.directory), set())
 
     def test_enospc_during_publication_rolls_back_the_batch(self) -> None:
-        paths = [self.directory / name for name in ("a.jpg", "b.jpg")]
-        prepared = []
-        for path in paths:
-            path.write_bytes(b"old")
-            temporary = operations.temporary_output(path)
-            temporary.write_bytes(b"new")
-            prepared.append(
-                operations.PreparedEdit(path, temporary, operations.file_identity(path))
-            )
+        prepared = prepared_edits(self.directory, ("a.jpg", "b.jpg"))
         # Operations per edit: mkstemp (backup), replace (original), link and unlink (temporary).
         # Index 4 is the second edit's backup creation, after the first edit is published.
         disk_full = FaultInjector(4, error=lambda: OSError(errno.ENOSPC, os.strerror(errno.ENOSPC)))
         with disk_full, self.assertRaisesRegex(MediaError, "Edit publication failed"):
             operations.publish_edits(prepared)
         self.assertTrue(disk_full.fired)
-        self.assertEqual(snapshot(self.directory), {"a.jpg": b"old", "b.jpg": b"old"})
+        self.assertEqual(disk_full.calls[4], "mkstemp")
+        self.assertEqual(snapshot(self.directory), {"a.jpg": b"a.jpg old", "b.jpg": b"b.jpg old"})
         self.assertEqual(hidden_files(self.directory), set())
 
 
