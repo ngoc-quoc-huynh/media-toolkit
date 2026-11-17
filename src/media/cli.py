@@ -22,7 +22,8 @@ from .operations import (
     transform_directory,
     validate_archive,
 )
-from .video import HEVC_RESOLUTIONS, resolution_max_long_edge, verify_files
+from .video import verify_files
+from .video_args import HEVC_RESOLUTIONS, resolution_max_long_edge
 
 
 def add_override_arguments(parser: argparse.ArgumentParser) -> None:

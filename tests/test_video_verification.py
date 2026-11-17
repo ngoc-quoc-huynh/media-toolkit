@@ -2,7 +2,8 @@ import unittest
 
 import media.core as CORE
 import media.mp4 as MP4
-import media.video as VIDEO
+import media.video_compare as VIDEO_COMPARE
+import media.video_probe as VIDEO_PROBE
 
 
 class VideoVerificationTests(unittest.TestCase):
@@ -34,7 +35,9 @@ class VideoVerificationTests(unittest.TestCase):
             "format": {"duration": "1.0"},
             "chapters": [],
         }
-        errors = VIDEO.compare_video_probes(source, target, "hevc", expected_dimensions=(720, 576))
+        errors = VIDEO_COMPARE.compare_video_probes(
+            source, target, "hevc", expected_dimensions=(720, 576)
+        )
         self.assertTrue(any("sample aspect ratio differs" in error for error in errors))
         self.assertTrue(any("field order differs" in error for error in errors))
 
@@ -75,14 +78,14 @@ class VideoVerificationTests(unittest.TestCase):
             "chapters": [],
         }
         self.assertEqual(
-            VIDEO.compare_video_probes(source, target, "remux", expected_rotation=-90),
+            VIDEO_COMPARE.compare_video_probes(source, target, "remux", expected_rotation=-90),
             [],
         )
         target["streams"][0]["side_data_list"][1]["rotation"] = 90
         self.assertTrue(
             any(
                 "Video rotation differs" in error
-                for error in VIDEO.compare_video_probes(
+                for error in VIDEO_COMPARE.compare_video_probes(
                     source, target, "remux", expected_rotation=-90
                 )
             )
@@ -104,7 +107,7 @@ class VideoVerificationTests(unittest.TestCase):
             "chapters": [],
         }
         self.assertEqual(
-            VIDEO.compare_video_probes(source, source, "remux", expected_rotation=0),
+            VIDEO_COMPARE.compare_video_probes(source, source, "remux", expected_rotation=0),
             [],
         )
 
@@ -130,7 +133,7 @@ class VideoVerificationTests(unittest.TestCase):
         }
         self.assertIn(
             "Video display matrix differs from the requested rotation",
-            VIDEO.compare_video_probes(source, target, "remux", expected_rotation=90),
+            VIDEO_COMPARE.compare_video_probes(source, target, "remux", expected_rotation=90),
         )
 
     def test_rotation_verification_rejects_noncanonical_display_matrix(self) -> None:
@@ -171,12 +174,12 @@ class VideoVerificationTests(unittest.TestCase):
         MP4.validate_display_matrix(stream)
 
     def test_stream_verification_allows_container_rounding_only(self) -> None:
-        self.assertEqual(VIDEO.stream_timing_tolerance({}, {}), 0.002)
+        self.assertEqual(VIDEO_PROBE.stream_timing_tolerance({}, {}), 0.002)
         self.assertEqual(
-            VIDEO.stream_timing_tolerance(
+            VIDEO_PROBE.stream_timing_tolerance(
                 {"time_base": "1/90000"},
                 {"time_base": "1/1"},
-                maximum=VIDEO.TIMING_ROUNDING_TOLERANCE,
+                maximum=VIDEO_PROBE.TIMING_ROUNDING_TOLERANCE,
             ),
             0.002,
         )
@@ -204,12 +207,12 @@ class VideoVerificationTests(unittest.TestCase):
             "format": {"duration": "85.652"},
             "chapters": [],
         }
-        self.assertEqual(VIDEO.compare_video_probes(source, rounded, "remux"), [])
+        self.assertEqual(VIDEO_COMPARE.compare_video_probes(source, rounded, "remux"), [])
         rounded["streams"][0]["duration"] = "85.657"
         self.assertTrue(
             any(
                 "duration differs" in error
-                for error in VIDEO.compare_video_probes(source, rounded, "remux")
+                for error in VIDEO_COMPARE.compare_video_probes(source, rounded, "remux")
             )
         )
 
@@ -240,19 +243,21 @@ class VideoVerificationTests(unittest.TestCase):
             "format": {"duration": "1.0"},
             "chapters": [],
         }
-        errors = VIDEO.compare_video_probes(
+        errors = VIDEO_COMPARE.compare_video_probes(
             source, target, "hevc", expected_dimensions=(3840, 2160)
         )
         self.assertTrue(any("Video dimensions differ" in error for error in errors))
         self.assertEqual(
-            VIDEO.compare_video_probes(source, target, "hevc", expected_dimensions=(1920, 1080)),
+            VIDEO_COMPARE.compare_video_probes(
+                source, target, "hevc", expected_dimensions=(1920, 1080)
+            ),
             [],
         )
         target["streams"][0]["sample_aspect_ratio"] = "2:1"
         self.assertTrue(
             any(
                 "sample aspect ratio is not square" in error
-                for error in VIDEO.compare_video_probes(
+                for error in VIDEO_COMPARE.compare_video_probes(
                     source,
                     target,
                     "hevc",

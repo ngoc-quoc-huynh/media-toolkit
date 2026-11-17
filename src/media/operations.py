@@ -51,22 +51,16 @@ from .mp4 import (
     validate_remux_rotation,
     validated_stream_rotation,
 )
-from .video import (
+from .video import assert_hevc_supported, compare_metadata, probe, verify_files
+from .video_args import (
     COLOR_FIELDS,
     AlreadyHevcError,
-    assert_hevc_supported,
-    compare_metadata,
-    effective_dimensions,
     expected_hevc_dimensions,
     hevc_arguments,
-    numeric_time,
     preservation_timing_arguments,
-    probe,
     remux_arguments,
-    verify_files,
-    video_stream,
-    video_streams,
 )
+from .video_probe import effective_dimensions, numeric_time, video_stream, video_streams
 
 WEBP_EXTENSION = ".webp"
 WEBP_MIME_TYPE = "image/webp"

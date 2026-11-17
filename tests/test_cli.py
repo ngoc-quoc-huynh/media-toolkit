@@ -13,7 +13,7 @@ import media.core as CORE
 import media.metadata as METADATA
 import media.operations as OPERATIONS
 import media.short as SHORT
-import media.video as VIDEO
+import media.video_args as VIDEO_ARGS
 
 
 class ShortInterfaceTests(unittest.TestCase):
@@ -331,7 +331,7 @@ class ShortInterfaceTests(unittest.TestCase):
         self.assertFalse(hasattr(hevc, "crf"))
         self.assertFalse(hasattr(hevc, "preset"))
         self.assertEqual(hevc.resolution, "source")
-        self.assertIsNone(VIDEO.resolution_max_long_edge(hevc.resolution, hevc.maxlongedge))
+        self.assertIsNone(VIDEO_ARGS.resolution_max_long_edge(hevc.resolution, hevc.maxlongedge))
         hevc_1080p = MEDIA.build_parser().parse_args(
             [
                 "hevc",
@@ -342,7 +342,7 @@ class ShortInterfaceTests(unittest.TestCase):
             ]
         )
         self.assertEqual(
-            VIDEO.resolution_max_long_edge(hevc_1080p.resolution, hevc_1080p.maxlongedge),
+            VIDEO_ARGS.resolution_max_long_edge(hevc_1080p.resolution, hevc_1080p.maxlongedge),
             1920,
         )
         with contextlib.redirect_stderr(io.StringIO()):
@@ -381,7 +381,7 @@ class ShortInterfaceTests(unittest.TestCase):
         )
         self.assertEqual(verify.mode, "hevc")
         self.assertEqual(
-            VIDEO.resolution_max_long_edge(verify.resolution, verify.maxlongedge),
+            VIDEO_ARGS.resolution_max_long_edge(verify.resolution, verify.maxlongedge),
             1920,
         )
         rotated_verify = MEDIA.build_parser().parse_args(

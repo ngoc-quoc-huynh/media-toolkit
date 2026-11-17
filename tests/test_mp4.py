@@ -7,7 +7,7 @@ from helpers import box
 
 import media.core as CORE
 import media.mp4 as MP4
-import media.video as VIDEO
+import media.video_args as VIDEO_ARGS
 
 
 def timing_header(kind: bytes, scale: int, duration: int, version: int = 0) -> bytes:
@@ -266,9 +266,9 @@ class BoxTests(unittest.TestCase):
         ):
             with self.subTest(bases=bases):
                 data = {"streams": [{"codec_type": "video", "time_base": base} for base in bases]}
-                self.assertEqual(VIDEO.preservation_timing_arguments(source, data), expected)
+                self.assertEqual(VIDEO_ARGS.preservation_timing_arguments(source, data), expected)
         for base in (None, "N/A", "0/600", "-1/600"):
             with self.subTest(base=base), self.assertRaises(CORE.MediaError):
-                VIDEO.preservation_timing_arguments(
+                VIDEO_ARGS.preservation_timing_arguments(
                     source, {"streams": [{"codec_type": "video", "time_base": base}]}
                 )

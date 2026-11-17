@@ -4,6 +4,8 @@ from unittest import mock
 
 import media.core as CORE
 import media.video as VIDEO
+import media.video_args as VIDEO_ARGS
+import media.video_probe as VIDEO_PROBE
 
 
 class HevcPolicyTests(unittest.TestCase):
@@ -125,7 +127,10 @@ class HevcPolicyTests(unittest.TestCase):
                     }
                     if field_order is not None:
                         stream["field_order"] = field_order
-                    frames = (VIDEO.FrameTiming(0, 1, False), VIDEO.FrameTiming(1, 1, False))
+                    frames = (
+                        VIDEO_PROBE.FrameTiming(0, 1, False),
+                        VIDEO_PROBE.FrameTiming(1, 1, False),
+                    )
                     with mock.patch.object(
                         VIDEO, "video_frame_timings", return_value=frames
                     ) as decode:
@@ -142,8 +147,8 @@ class HevcPolicyTests(unittest.TestCase):
                     for invalid in (
                         (),
                         frames[:1],
-                        (*frames[:1], VIDEO.FrameTiming(1, 1, True)),
-                        (*frames[:1], VIDEO.FrameTiming(1, 1)),
+                        (*frames[:1], VIDEO_PROBE.FrameTiming(1, 1, True)),
+                        (*frames[:1], VIDEO_PROBE.FrameTiming(1, 1)),
                     ):
                         with (
                             self.subTest(frames=invalid),
@@ -191,7 +196,7 @@ class HevcPolicyTests(unittest.TestCase):
             "nb_frames": "2",
             "duration": "2",
         }
-        frames = (VIDEO.FrameTiming(0, 1, False), VIDEO.FrameTiming(1, 1, False))
+        frames = (VIDEO_PROBE.FrameTiming(0, 1, False), VIDEO_PROBE.FrameTiming(1, 1, False))
         for source_order, target_order in (
             (None, "progressive"),
             ("unknown", "progressive"),
@@ -227,7 +232,7 @@ class HevcPolicyTests(unittest.TestCase):
             for interlaced in (True, None):
                 with self.subTest(invalid_side=invalid_side, interlaced=interlaced):
                     decoded = [frames, frames]
-                    decoded[invalid_side] = (frames[0], VIDEO.FrameTiming(1, 1, interlaced))
+                    decoded[invalid_side] = (frames[0], VIDEO_PROBE.FrameTiming(1, 1, interlaced))
                     with (
                         mock.patch.object(VIDEO, "video_frame_timings", side_effect=decoded),
                         self.assertRaisesRegex(CORE.MediaError, "field order"),
@@ -245,7 +250,7 @@ class HevcPolicyTests(unittest.TestCase):
 
     def test_fixed_hevc_arguments_and_expected_dimensions(self) -> None:
         self.assertEqual(
-            VIDEO.remux_arguments(Path("input.mp4"), Path("output.mp4"), -90),
+            VIDEO_ARGS.remux_arguments(Path("input.mp4"), Path("output.mp4"), -90),
             [
                 "-y",
                 "-display_rotation:v:0",
@@ -266,7 +271,7 @@ class HevcPolicyTests(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            VIDEO.remux_arguments(Path("input.mp4"), Path("output.mp4")),
+            VIDEO_ARGS.remux_arguments(Path("input.mp4"), Path("output.mp4")),
             [
                 "-y",
                 "-i",
@@ -284,7 +289,7 @@ class HevcPolicyTests(unittest.TestCase):
                 "output.mp4",
             ],
         )
-        arguments = VIDEO.hevc_arguments(
+        arguments = VIDEO_ARGS.hevc_arguments(
             Path("input.mp4"),
             Path("output.mp4"),
             1920,
@@ -336,33 +341,33 @@ class HevcPolicyTests(unittest.TestCase):
             ],
         )
         with self.assertRaisesRegex(CORE.MediaError, "cannot preserve color_space"):
-            VIDEO.hevc_color_filter({"color_space": "unsafe=value"})
+            VIDEO_ARGS.hevc_color_filter({"color_space": "unsafe=value"})
         self.assertEqual(
-            VIDEO.hevc_color_filter({}),
+            VIDEO_ARGS.hevc_color_filter({}),
             "setparams=range=unknown:colorspace=unknown:color_trc=unknown:"
             "color_primaries=unknown:chroma_location=unknown",
         )
         stream = {"width": 1920, "height": 1080}
-        self.assertEqual(VIDEO.expected_hevc_dimensions(stream, None), (1920, 1080))
-        self.assertEqual(VIDEO.expected_hevc_dimensions(stream, 1000), (1000, 562))
+        self.assertEqual(VIDEO_ARGS.expected_hevc_dimensions(stream, None), (1920, 1080))
+        self.assertEqual(VIDEO_ARGS.expected_hevc_dimensions(stream, 1000), (1000, 562))
         self.assertEqual(
-            VIDEO.expected_hevc_dimensions({"width": 3840, "height": 2160}, 1920),
+            VIDEO_ARGS.expected_hevc_dimensions({"width": 3840, "height": 2160}, 1920),
             (1920, 1080),
         )
         self.assertEqual(
-            VIDEO.expected_hevc_dimensions({"width": 2160, "height": 3840}, 1920),
+            VIDEO_ARGS.expected_hevc_dimensions({"width": 2160, "height": 3840}, 1920),
             (1080, 1920),
         )
-        self.assertFalse(VIDEO.hevc_downscale_requested(stream, None))
-        self.assertFalse(VIDEO.hevc_downscale_requested(stream, 1920))
-        self.assertTrue(VIDEO.hevc_downscale_requested({"width": 3840, "height": 2160}, 1920))
-        self.assertTrue(VIDEO.hevc_downscale_requested({"width": 2160, "height": 3840}, 1920))
+        self.assertFalse(VIDEO_ARGS.hevc_downscale_requested(stream, None))
+        self.assertFalse(VIDEO_ARGS.hevc_downscale_requested(stream, 1920))
+        self.assertTrue(VIDEO_ARGS.hevc_downscale_requested({"width": 3840, "height": 2160}, 1920))
+        self.assertTrue(VIDEO_ARGS.hevc_downscale_requested({"width": 2160, "height": 3840}, 1920))
         for sample_aspect_ratio in ("N/A", "0:1", "invalid"):
             with (
                 self.subTest(sample_aspect_ratio=sample_aspect_ratio),
                 self.assertRaisesRegex(CORE.MediaError, "Malformed video sample aspect ratio"),
             ):
-                VIDEO.hevc_display_dimensions(
+                VIDEO_ARGS.hevc_display_dimensions(
                     {
                         "width": 3840,
                         "height": 2160,
@@ -370,4 +375,4 @@ class HevcPolicyTests(unittest.TestCase):
                     }
                 )
         anamorphic = {"width": 96, "height": 64, "sample_aspect_ratio": "2:1"}
-        self.assertEqual(VIDEO.expected_hevc_dimensions(anamorphic, 96), (96, 32))
+        self.assertEqual(VIDEO_ARGS.expected_hevc_dimensions(anamorphic, 96), (96, 32))

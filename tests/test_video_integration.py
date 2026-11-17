@@ -17,6 +17,8 @@ import media.metadata as METADATA
 import media.mp4 as MP4
 import media.operations as OPERATIONS
 import media.video as VIDEO
+import media.video_args as VIDEO_ARGS
+import media.video_probe as VIDEO_PROBE
 
 
 class VideoIntegrationTests(unittest.TestCase):
@@ -51,7 +53,9 @@ class VideoIntegrationTests(unittest.TestCase):
                 data, frames = VIDEO.hevc_frame_probe(
                     source, VIDEO.probe(source), label="Scanning output video frames"
                 )
-            self.assertEqual(frames, tuple(VIDEO.FrameTiming(i / 10, 0.1, False) for i in range(5)))
+            self.assertEqual(
+                frames, tuple(VIDEO_PROBE.FrameTiming(i / 10, 0.1, False) for i in range(5))
+            )
             self.assertEqual(data["streams"][0]["field_order"], "progressive")
             self.assertIn("Scanning output video frames", output.getvalue())
             self.assertIn("frame 5/5", output.getvalue())
@@ -308,7 +312,7 @@ class VideoIntegrationTests(unittest.TestCase):
                 text=True,
             )
             expected = tuple(
-                VIDEO.FrameTiming(
+                VIDEO_PROBE.FrameTiming(
                     float(frame["best_effort_timestamp_time"]),
                     float(frame["duration_time"]),
                     bool(frame["interlaced_frame"]),
@@ -364,14 +368,14 @@ class VideoIntegrationTests(unittest.TestCase):
             output_probe = VIDEO.probe(output)
             self.assertTrue(
                 MP4.rotation_matches(
-                    MP4.validated_stream_rotation(VIDEO.video_streams(output_probe)[0]),
+                    MP4.validated_stream_rotation(VIDEO_PROBE.video_streams(output_probe)[0]),
                     -90,
                 )
             )
             VIDEO.verify_files(source, output, mode="remux", expected_rotation=-90)
             self.assertEqual(
-                VIDEO.remux_packet_digests(source, VIDEO.stream_indexes(source_probe)),
-                VIDEO.remux_packet_digests(output, VIDEO.stream_indexes(output_probe)),
+                VIDEO.remux_packet_digests(source, VIDEO_PROBE.stream_indexes(source_probe)),
+                VIDEO.remux_packet_digests(output, VIDEO_PROBE.stream_indexes(output_probe)),
             )
 
     def test_already_faststart_remux_copies_file_and_skips_directory(self) -> None:
@@ -457,8 +461,8 @@ class VideoIntegrationTests(unittest.TestCase):
             source_probe = VIDEO.probe(source)
             output_probe = VIDEO.probe(output)
             self.assertEqual(
-                VIDEO.remux_packet_digests(source, VIDEO.stream_indexes(source_probe)),
-                VIDEO.remux_packet_digests(output, VIDEO.stream_indexes(output_probe)),
+                VIDEO.remux_packet_digests(source, VIDEO_PROBE.stream_indexes(source_probe)),
+                VIDEO.remux_packet_digests(output, VIDEO_PROBE.stream_indexes(output_probe)),
             )
 
     def test_udta_only_xiaomi_atom_survives_remux(self) -> None:
@@ -558,9 +562,9 @@ class VideoIntegrationTests(unittest.TestCase):
             streams = VIDEO.probe(output)["streams"]
             self.assertEqual([stream["codec_type"] for stream in streams], ["video", "audio"])
             self.assertEqual(streams[0]["codec_name"], "hevc")
-            self.assertEqual(VIDEO.effective_dimensions(streams[0]), (32, 24))
+            self.assertEqual(VIDEO_PROBE.effective_dimensions(streams[0]), (32, 24))
             self.assertEqual(
-                [streams[0].get(field) for field in VIDEO.COLOR_FIELDS],
+                [streams[0].get(field) for field in VIDEO_ARGS.COLOR_FIELDS],
                 ["tv", "bt709", "bt709", "bt709", "left"],
             )
             self.assertEqual(streams[1]["codec_name"], "aac")
@@ -658,7 +662,7 @@ class VideoIntegrationTests(unittest.TestCase):
                     ) -> dict:
                         data = original_probe(path)
                         if path == source:
-                            stream = VIDEO.video_streams(data)[0]
+                            stream = VIDEO_PROBE.video_streams(data)[0]
                             if field_order is None:
                                 stream.pop("field_order", None)
                             else:
@@ -678,9 +682,9 @@ class VideoIntegrationTests(unittest.TestCase):
                             max_long_edge=32,
                         )
                         VIDEO.verify_files(source, output, max_long_edge=32)
-                    output_stream = VIDEO.video_streams(original_probe(output))[0]
+                    output_stream = VIDEO_PROBE.video_streams(original_probe(output))[0]
                     self.assertEqual(output_stream["codec_name"], "hevc")
-                    self.assertEqual(VIDEO.effective_dimensions(output_stream), (32, 24))
+                    self.assertEqual(VIDEO_PROBE.effective_dimensions(output_stream), (32, 24))
                     self.assertEqual(source.read_bytes(), source_bytes)
 
     def test_scaled_hevc_normalizes_anamorphic_video(self) -> None:
@@ -728,14 +732,14 @@ class VideoIntegrationTests(unittest.TestCase):
                 force=False,
                 max_long_edge=96,
             )
-            source_stream = VIDEO.video_stream(VIDEO.probe(source))
-            output_stream = VIDEO.video_stream(VIDEO.probe(output))
+            source_stream = VIDEO_PROBE.video_stream(VIDEO.probe(source))
+            output_stream = VIDEO_PROBE.video_stream(VIDEO.probe(output))
             self.assertIsNotNone(source_stream)
             self.assertIsNotNone(output_stream)
             assert source_stream is not None and output_stream is not None
-            self.assertEqual(VIDEO.sample_aspect_ratio(source_stream), Fraction(2))
-            self.assertEqual(VIDEO.effective_dimensions(output_stream), (96, 32))
-            self.assertEqual(VIDEO.sample_aspect_ratio(output_stream), Fraction(1))
+            self.assertEqual(VIDEO_PROBE.sample_aspect_ratio(source_stream), Fraction(2))
+            self.assertEqual(VIDEO_PROBE.effective_dimensions(output_stream), (96, 32))
+            self.assertEqual(VIDEO_PROBE.sample_aspect_ratio(output_stream), Fraction(1))
             VIDEO.verify_files(source, output, max_long_edge=96)
 
     def test_video_remux_preserves_one_gps_representation(self) -> None:

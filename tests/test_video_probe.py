@@ -1,12 +1,13 @@
 import contextlib
 import io
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from media import metadata, video
+from media import metadata, video, video_probe
 from media.core import MediaError
 
 
@@ -32,7 +33,7 @@ class VideoProbeTests(unittest.TestCase):
 
         with (
             mock.patch.object(video, "require_tool", return_value="ffprobe"),
-            mock.patch.object(video.subprocess, "Popen", side_effect=launch),
+            mock.patch.object(subprocess, "Popen", side_effect=launch),
         ):
             return video.video_frame_timings(
                 Path("source.mp4"), total_frames=total_frames, label=label
@@ -74,7 +75,7 @@ class VideoProbeTests(unittest.TestCase):
             mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
             mock.patch("time.monotonic", side_effect=[0, 1, 2, 3]),
             mock.patch.object(video, "require_tool", return_value="ffprobe"),
-            mock.patch.object(video.subprocess, "Popen", return_value=process),
+            mock.patch.object(subprocess, "Popen", return_value=process),
             contextlib.redirect_stderr(output),
         ):
             video.assert_hevc_supported(
@@ -113,7 +114,7 @@ class VideoProbeTests(unittest.TestCase):
                         mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
                         mock.patch("time.monotonic", side_effect=[0, 1, 2, 3]),
                         mock.patch.object(video, "require_tool", return_value="ffprobe"),
-                        mock.patch.object(video.subprocess, "Popen", return_value=process),
+                        mock.patch.object(subprocess, "Popen", return_value=process),
                         contextlib.redirect_stderr(output),
                     ):
                         if scan == "initial":
@@ -139,7 +140,7 @@ class VideoProbeTests(unittest.TestCase):
             mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((80, 24))),
             mock.patch("time.monotonic", side_effect=[0, 1, 2]),
             mock.patch.object(video, "require_tool", return_value="ffprobe"),
-            mock.patch.object(video.subprocess, "Popen", return_value=process),
+            mock.patch.object(subprocess, "Popen", return_value=process),
             contextlib.redirect_stderr(output),
         ):
             video.assert_hevc_supported(
@@ -257,17 +258,18 @@ class VideoProbeTests(unittest.TestCase):
                 stream = {"field_order": "unknown", "nb_frames": "1"}
                 if value == "0":
                     self.assertEqual(
-                        video.progressive_hevc_stream(stream, frames)["field_order"], "progressive"
+                        video_probe.progressive_hevc_stream(stream, frames)["field_order"],
+                        "progressive",
                     )
                 else:
                     with self.assertRaisesRegex(MediaError, "field order"):
-                        video.progressive_hevc_stream(stream, frames)
+                        video_probe.progressive_hevc_stream(stream, frames)
 
     def test_progressive_frame_proof_rejects_malformed_reported_counts(self) -> None:
-        frames = (video.FrameTiming(0, 1, False),)
+        frames = (video_probe.FrameTiming(0, 1, False),)
         for count in ("N/A", "0", "2", True, "invalid"):
             with self.subTest(count=count), self.assertRaisesRegex(MediaError, "frame count"):
-                video.progressive_hevc_stream({"nb_frames": count}, frames)
+                video_probe.progressive_hevc_stream({"nb_frames": count}, frames)
 
     def test_video_frame_probe_rejects_decode_errors_and_empty_data(self) -> None:
         valid = "best_effort_timestamp_time=0|duration_time=1|interlaced_frame=0\n"
@@ -287,7 +289,7 @@ class VideoProbeTests(unittest.TestCase):
         frames = self.read_frames(
             "best_effort_timestamp_time=0|duration_time=1|interlaced_frame=0|\n"
         )
-        self.assertEqual(frames, (video.FrameTiming(0, 1, False),))
+        self.assertEqual(frames, (video_probe.FrameTiming(0, 1, False),))
         self.assertIn("compact=p=0:nk=0", self.command)
         self.process.wait.assert_called_once_with()
         self.assertTrue(self.process.stdout.closed)
@@ -302,7 +304,7 @@ class VideoProbeTests(unittest.TestCase):
     def test_probe_launch_failure_is_reported(self) -> None:
         with (
             mock.patch.object(video, "require_tool", return_value="ffprobe"),
-            mock.patch.object(video.subprocess, "Popen", side_effect=OSError("launch failed")),
+            mock.patch.object(subprocess, "Popen", side_effect=OSError("launch failed")),
             self.assertRaisesRegex(MediaError, "Could not run ffprobe"),
         ):
             video.video_frame_timings(Path("source.mp4"))
@@ -318,7 +320,7 @@ class VideoProbeTests(unittest.TestCase):
                 process.wait.return_value = 0
                 with (
                     mock.patch.object(video, "require_tool", return_value="ffprobe"),
-                    mock.patch.object(video.subprocess, "Popen", return_value=process) as launch,
+                    mock.patch.object(subprocess, "Popen", return_value=process) as launch,
                 ):
                     digests = video.remux_packet_digests(
                         Path("source.mp4"), indexes, stream_specifier=requested
@@ -337,7 +339,7 @@ class VideoProbeTests(unittest.TestCase):
                     {"index": index, "codec_type": kind} for index, kind in enumerate(types, 1)
                 ]
                 data = {"streams": streams}
-                digest = video.PacketDigest(1, "a" * 64, 0)
+                digest = video_probe.PacketDigest(1, "a" * 64, 0)
                 with mock.patch.object(
                     video, "remux_packet_digests", return_value=(digest,) * len(types)
                 ) as packets:
@@ -379,7 +381,9 @@ class VideoProbeTests(unittest.TestCase):
                 mock.patch.object(video, "exif_json", return_value={}),
                 mock.patch.object(metadata, "exif_json", return_value={}),
                 mock.patch.object(
-                    video, "video_frame_timings", return_value=(video.FrameTiming(0, 1, False),)
+                    video,
+                    "video_frame_timings",
+                    return_value=(video_probe.FrameTiming(0, 1, False),),
                 ),
                 mock.patch.object(video, "mp4_layout", return_value=mock.Mock(faststart=True)),
                 contextlib.redirect_stdout(io.StringIO()),

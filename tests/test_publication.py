@@ -10,6 +10,7 @@ import media.core as CORE
 import media.metadata as METADATA
 import media.operations as operations
 import media.video as VIDEO
+import media.video_probe as VIDEO_PROBE
 from media.core import MediaError
 
 
@@ -226,7 +227,7 @@ class PathSafetyTests(unittest.TestCase):
             "streams": [{**stream, "codec_name": "hevc"}],
             "format": {"duration": "1"},
         }
-        invalid_frames = (VIDEO.FrameTiming(0, 1, True),)
+        invalid_frames = (VIDEO_PROBE.FrameTiming(0, 1, True),)
         for failure_stage in ("preflight", "verification"):
             with self.subTest(failure_stage=failure_stage):
                 with (

@@ -1,5 +1,6 @@
 import hashlib
 import io
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,14 +9,20 @@ from unittest import mock
 import media.core as CORE
 import media.metadata as METADATA
 import media.video as VIDEO
+import media.video_compare as VIDEO_COMPARE
+import media.video_probe as VIDEO_PROBE
+import media.video_timing as VIDEO_TIMING
 
 
 class VideoTimingTests(unittest.TestCase):
     def test_hevc_edit_span_requires_complete_frame_timestamps_and_matching_container_end(
         self,
     ) -> None:
-        source_frames = (VIDEO.FrameTiming(0, 0.016667), VIDEO.FrameTiming(17.35, 0.016667))
-        target_frames = (source_frames[0], VIDEO.FrameTiming(17.35, 0.066667))
+        source_frames = (
+            VIDEO_PROBE.FrameTiming(0, 0.016667),
+            VIDEO_PROBE.FrameTiming(17.35, 0.016667),
+        )
+        target_frames = (source_frames[0], VIDEO_PROBE.FrameTiming(17.35, 0.066667))
         cases = (
             (17.366667, 17.366667, target_frames, True),
             (None, 17.366667, target_frames, False),
@@ -26,7 +33,7 @@ class VideoTimingTests(unittest.TestCase):
             (
                 17.366667,
                 17.366667,
-                (source_frames[0], VIDEO.FrameTiming(17.34, 0.066667)),
+                (source_frames[0], VIDEO_PROBE.FrameTiming(17.34, 0.066667)),
                 False,
             ),
         )
@@ -61,15 +68,18 @@ class VideoTimingTests(unittest.TestCase):
             "format": {"start_time": "0", "duration": "17.423459"},
         }
         target = {"streams": [target_stream], "format": source["format"]}
-        source_frames = (VIDEO.FrameTiming(0, 0.016667), VIDEO.FrameTiming(17.35, 0.016667))
-        target_frames = (source_frames[0], VIDEO.FrameTiming(17.35, 0.066667))
-        source_packets = VIDEO.VideoPacketTiming(17.366667, 17.366667)
-        target_packets = VIDEO.VideoPacketTiming(17.316667, 17.416667)
+        source_frames = (
+            VIDEO_PROBE.FrameTiming(0, 0.016667),
+            VIDEO_PROBE.FrameTiming(17.35, 0.016667),
+        )
+        target_frames = (source_frames[0], VIDEO_PROBE.FrameTiming(17.35, 0.066667))
+        source_packets = VIDEO_PROBE.VideoPacketTiming(17.366667, 17.366667)
+        target_packets = VIDEO_PROBE.VideoPacketTiming(17.316667, 17.416667)
         cases = (
             (target, target_packets, (17.366667, 17.366667), True),
             (target, target_packets, (17.366667, 17.316667), False),
-            (target, VIDEO.VideoPacketTiming(17.3, 17.416667), (17.366667, 17.366667), False),
-            (target, VIDEO.VideoPacketTiming(17.316667, 17.5), (17.366667, 17.366667), False),
+            (target, VIDEO_PROBE.VideoPacketTiming(17.3, 17.416667), (17.366667, 17.366667), False),
+            (target, VIDEO_PROBE.VideoPacketTiming(17.316667, 17.5), (17.366667, 17.366667), False),
             (
                 {**target, "streams": [{**target_stream, "has_b_frames": 0}]},
                 target_packets,
@@ -99,7 +109,7 @@ class VideoTimingTests(unittest.TestCase):
                         source_frames,
                         target_frames,
                     )
-                errors += VIDEO.compare_video_probes(
+                errors += VIDEO_COMPARE.compare_video_probes(
                     source,
                     data,
                     "hevc",
@@ -132,7 +142,7 @@ class VideoTimingTests(unittest.TestCase):
         }
         missing = {"streams": source["streams"][:1], "format": {"duration": "1.0"}}
         self.assertIn(
-            "Stream count differs", VIDEO.compare_video_probes(source, missing, "remux")[0]
+            "Stream count differs", VIDEO_COMPARE.compare_video_probes(source, missing, "remux")[0]
         )
         changed = {
             "streams": [dict(item) for item in source["streams"]],
@@ -140,7 +150,7 @@ class VideoTimingTests(unittest.TestCase):
             "chapters": [],
         }
         changed["streams"][1]["time_base"] = "1/48000"
-        errors = VIDEO.compare_video_probes(source, changed, "remux")
+        errors = VIDEO_COMPARE.compare_video_probes(source, changed, "remux")
         self.assertTrue(any("time base differs" in error for error in errors))
         self.assertTrue(any("Duration differs" in error for error in errors))
 
@@ -173,13 +183,13 @@ class VideoTimingTests(unittest.TestCase):
                 }
             ],
         }
-        self.assertEqual(VIDEO.compare_video_probes(source, target, "remux"), [])
+        self.assertEqual(VIDEO_COMPARE.compare_video_probes(source, target, "remux"), [])
 
         target["format"]["start_time"] = "0.01"
         self.assertTrue(
             any(
                 "Format start_time differs" in error
-                for error in VIDEO.compare_video_probes(source, target, "remux")
+                for error in VIDEO_COMPARE.compare_video_probes(source, target, "remux")
             )
         )
 
@@ -188,7 +198,7 @@ class VideoTimingTests(unittest.TestCase):
         self.assertTrue(
             any(
                 "Chapter 0 start time differs" in error
-                for error in VIDEO.compare_video_probes(source, target, "remux")
+                for error in VIDEO_COMPARE.compare_video_probes(source, target, "remux")
             )
         )
 
@@ -197,7 +207,7 @@ class VideoTimingTests(unittest.TestCase):
         self.assertTrue(
             any(
                 "Chapter 0 metadata differs" in error
-                for error in VIDEO.compare_video_probes(source, target, "remux")
+                for error in VIDEO_COMPARE.compare_video_probes(source, target, "remux")
             )
         )
 
@@ -217,11 +227,11 @@ class VideoTimingTests(unittest.TestCase):
             ],
         }
         self.assertEqual(
-            VIDEO.copied_stream_packet_spec(source, target),
+            VIDEO_PROBE.copied_stream_packet_spec(source, target),
             ((1, 2), (1, 2), (1, 2)),
         )
         target["streams"][1]["codec_type"] = "data"
-        self.assertIsNone(VIDEO.copied_stream_packet_spec(source, target))
+        self.assertIsNone(VIDEO_PROBE.copied_stream_packet_spec(source, target))
 
     def test_hevc_verification_proves_copied_stream_packets(self) -> None:
         source_probe = {
@@ -263,9 +273,9 @@ class VideoTimingTests(unittest.TestCase):
             "format": dict(source_probe["format"]),
             "chapters": [],
         }
-        frames = (VIDEO.FrameTiming(0.0, 1.0, False),)
-        source_digest = VIDEO.PacketDigest(2, "a" * 64, 0)
-        target_digest = VIDEO.PacketDigest(2, "b" * 64, 0)
+        frames = (VIDEO_PROBE.FrameTiming(0.0, 1.0, False),)
+        source_digest = VIDEO_PROBE.PacketDigest(2, "a" * 64, 0)
+        target_digest = VIDEO_PROBE.PacketDigest(2, "b" * 64, 0)
 
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
@@ -341,11 +351,11 @@ class VideoTimingTests(unittest.TestCase):
             "format": {"start_time": "0", "duration": "11.263333"},
             "chapters": [],
         }
-        source_frames = (VIDEO.FrameTiming(11.245156, 0.037300),)
-        target_frames = (VIDEO.FrameTiming(11.245156, 0.034244),)
+        source_frames = (VIDEO_PROBE.FrameTiming(11.245156, 0.037300),)
+        target_frames = (VIDEO_PROBE.FrameTiming(11.245156, 0.034244),)
         packet_timings = (
-            VIDEO.VideoPacketTiming(11.264656, 11.282456),
-            VIDEO.VideoPacketTiming(11.206789, 11.279400),
+            VIDEO_PROBE.VideoPacketTiming(11.264656, 11.282456),
+            VIDEO_PROBE.VideoPacketTiming(11.206789, 11.279400),
         )
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"
@@ -387,7 +397,7 @@ class VideoTimingTests(unittest.TestCase):
         process.wait.return_value = 0
         with (
             mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
-            mock.patch.object(VIDEO.subprocess, "Popen", return_value=process),
+            mock.patch.object(subprocess, "Popen", return_value=process),
         ):
             digests = VIDEO.remux_packet_digests(Path("source.mp4"), (1,))
         self.assertEqual(len(digests), 1)
@@ -402,11 +412,11 @@ class VideoTimingTests(unittest.TestCase):
         process.wait.return_value = 0
         with (
             mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
-            mock.patch.object(VIDEO.subprocess, "Popen", return_value=process),
+            mock.patch.object(subprocess, "Popen", return_value=process),
         ):
             self.assertEqual(
                 VIDEO.video_packet_timing(Path("source.mp4")),
-                VIDEO.VideoPacketTiming(0.1, 0.14),
+                VIDEO_PROBE.VideoPacketTiming(0.1, 0.14),
             )
 
         malformed = mock.Mock()
@@ -414,7 +424,7 @@ class VideoTimingTests(unittest.TestCase):
         malformed.wait.return_value = 0
         with (
             mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
-            mock.patch.object(VIDEO.subprocess, "Popen", return_value=malformed),
+            mock.patch.object(subprocess, "Popen", return_value=malformed),
             self.assertRaisesRegex(CORE.MediaError, "malformed packet timing"),
         ):
             VIDEO.video_packet_timing(Path("source.mp4"))
@@ -463,15 +473,15 @@ class VideoTimingTests(unittest.TestCase):
         self.assertTrue(
             any(
                 "duration differs" in error
-                for error in VIDEO.compare_video_probes(source, target, "remux")
+                for error in VIDEO_COMPARE.compare_video_probes(source, target, "remux")
             )
         )
         self.assertEqual(
-            VIDEO.compare_video_probes(
+            VIDEO_COMPARE.compare_video_probes(
                 source,
                 target,
                 "remux",
-                remux_packet_proof=(VIDEO.PacketDigest(11299, "a" * 64, 12054),),
+                remux_packet_proof=(VIDEO_PROBE.PacketDigest(11299, "a" * 64, 12054),),
             ),
             [],
         )
@@ -479,44 +489,44 @@ class VideoTimingTests(unittest.TestCase):
         self.assertTrue(
             any(
                 error.startswith("Duration differs")
-                for error in VIDEO.compare_video_probes(
+                for error in VIDEO_COMPARE.compare_video_probes(
                     source,
                     target,
                     "remux",
-                    remux_packet_proof=(VIDEO.PacketDigest(11299, "a" * 64, 12054),),
+                    remux_packet_proof=(VIDEO_PROBE.PacketDigest(11299, "a" * 64, 12054),),
                 )
             )
         )
         target["format"]["duration"] = "378.874083"
         target["streams"][0]["extradata_hash"] = "SHA256:changed"
-        errors = VIDEO.compare_video_probes(
+        errors = VIDEO_COMPARE.compare_video_probes(
             source,
             target,
             "remux",
-            remux_packet_proof=(VIDEO.PacketDigest(11299, "a" * 64, 12054),),
+            remux_packet_proof=(VIDEO_PROBE.PacketDigest(11299, "a" * 64, 12054),),
         )
         self.assertTrue(any("extradata_hash differs" in error for error in errors))
         self.assertTrue(any("duration differs" in error for error in errors))
 
     def test_remux_packet_proof_remains_fail_closed(self) -> None:
-        digest = VIDEO.PacketDigest(100, "a" * 64, 0)
+        digest = VIDEO_PROBE.PacketDigest(100, "a" * 64, 0)
         self.assertEqual(
-            VIDEO.compare_remux_packet_digests((digest,), (digest,)),
+            VIDEO_TIMING.compare_remux_packet_digests((digest,), (digest,)),
             [],
         )
         self.assertTrue(
             any(
                 "packets differ" in error
-                for error in VIDEO.compare_remux_packet_digests(
-                    (digest,), (VIDEO.PacketDigest(99, "a" * 64, 0),)
+                for error in VIDEO_TIMING.compare_remux_packet_digests(
+                    (digest,), (VIDEO_PROBE.PacketDigest(99, "a" * 64, 0),)
                 )
             )
         )
-        empty = VIDEO.PacketDigest(0, hashlib.sha256().hexdigest(), 0)
+        empty = VIDEO_PROBE.PacketDigest(0, hashlib.sha256().hexdigest(), 0)
         self.assertTrue(
             any(
                 "unavailable" in error
-                for error in VIDEO.compare_remux_packet_digests((empty,), (empty,))
+                for error in VIDEO_TIMING.compare_remux_packet_digests((empty,), (empty,))
             )
         )
 
@@ -555,18 +565,18 @@ class VideoTimingTests(unittest.TestCase):
             "format": {"duration": "279.879311"},
             "chapters": [],
         }
-        frame_errors, timing_proof = VIDEO.compare_hevc_frame_timings(
+        frame_errors, timing_proof = VIDEO_TIMING.compare_hevc_frame_timings(
             (
-                VIDEO.FrameTiming(0.0, 0.033333),
-                VIDEO.FrameTiming(0.033333, 0.050000),
-                VIDEO.FrameTiming(0.083333, 0.033333),
-                VIDEO.FrameTiming(0.116666, 0.033333),
+                VIDEO_PROBE.FrameTiming(0.0, 0.033333),
+                VIDEO_PROBE.FrameTiming(0.033333, 0.050000),
+                VIDEO_PROBE.FrameTiming(0.083333, 0.033333),
+                VIDEO_PROBE.FrameTiming(0.116666, 0.033333),
             ),
             (
-                VIDEO.FrameTiming(0.0, 0.033333),
-                VIDEO.FrameTiming(0.033333, 0.050000),
-                VIDEO.FrameTiming(0.083333, 0.033333),
-                VIDEO.FrameTiming(0.116666, 0.033333),
+                VIDEO_PROBE.FrameTiming(0.0, 0.033333),
+                VIDEO_PROBE.FrameTiming(0.033333, 0.050000),
+                VIDEO_PROBE.FrameTiming(0.083333, 0.033333),
+                VIDEO_PROBE.FrameTiming(0.116666, 0.033333),
             ),
             0.002,
         )
@@ -574,10 +584,10 @@ class VideoTimingTests(unittest.TestCase):
         self.assertIsNotNone(timing_proof)
         assert timing_proof is not None
         self.assertAlmostEqual(timing_proof.endpoint_delta, 0.0)
-        duration_delta = VIDEO.proven_hevc_duration_delta(source, target, timing_proof)
+        duration_delta = VIDEO_TIMING.proven_hevc_duration_delta(source, target, timing_proof)
         self.assertAlmostEqual(duration_delta, -0.016467)
         self.assertEqual(
-            VIDEO.compare_video_probes(
+            VIDEO_COMPARE.compare_video_probes(
                 source,
                 target,
                 "hevc",
@@ -588,7 +598,7 @@ class VideoTimingTests(unittest.TestCase):
         )
 
         target["format"]["duration"] = "279.870000"
-        errors = VIDEO.compare_video_probes(
+        errors = VIDEO_COMPARE.compare_video_probes(
             source,
             target,
             "hevc",
@@ -601,13 +611,13 @@ class VideoTimingTests(unittest.TestCase):
         target["format"]["duration"] = "279.879311"
         target["streams"][0]["duration"] = "279.800000"
         self.assertAlmostEqual(
-            VIDEO.proven_hevc_duration_delta(source, target, timing_proof),
+            VIDEO_TIMING.proven_hevc_duration_delta(source, target, timing_proof),
             timing_proof.endpoint_delta,
         )
 
         target["streams"][0]["duration"] = "279.867611"
         target["streams"][0]["codec_name"] = "h264"
-        errors = VIDEO.compare_video_probes(
+        errors = VIDEO_COMPARE.compare_video_probes(
             source,
             target,
             "remux",
@@ -651,26 +661,26 @@ class VideoTimingTests(unittest.TestCase):
             "format": {"start_time": "0.0", "duration": "11.263333"},
             "chapters": [],
         }
-        frame_proof = VIDEO.FrameTimingProof(
+        frame_proof = VIDEO_PROBE.FrameTimingProof(
             endpoint_delta=-0.003056,
             source_final_duration=0.037300,
             source_final_timestamp=11.245156,
             target_final_timestamp=11.245156,
             target_final_duration=0.034244,
         )
-        proof = VIDEO.proven_hevc_duration_deltas(
+        proof = VIDEO_TIMING.proven_hevc_duration_deltas(
             source,
             target,
             frame_proof,
-            source_packet_timing=VIDEO.VideoPacketTiming(11.264656, 11.282456),
-            target_packet_timing=VIDEO.VideoPacketTiming(11.206789, 11.279400),
+            source_packet_timing=VIDEO_PROBE.VideoPacketTiming(11.264656, 11.282456),
+            target_packet_timing=VIDEO_PROBE.VideoPacketTiming(11.206789, 11.279400),
         )
         self.assertIsNotNone(proof)
         assert proof is not None
         self.assertAlmostEqual(proof.stream_delta, -0.057867)
         self.assertAlmostEqual(proof.format_delta, -0.019123)
         self.assertEqual(
-            VIDEO.compare_video_probes(
+            VIDEO_COMPARE.compare_video_probes(
                 source,
                 target,
                 "hevc",
@@ -681,12 +691,12 @@ class VideoTimingTests(unittest.TestCase):
         )
 
         self.assertIsNone(
-            VIDEO.proven_hevc_duration_deltas(
+            VIDEO_TIMING.proven_hevc_duration_deltas(
                 source,
                 target,
                 frame_proof,
-                source_packet_timing=VIDEO.VideoPacketTiming(11.264656, 11.282456),
-                target_packet_timing=VIDEO.VideoPacketTiming(11.0, 11.279400),
+                source_packet_timing=VIDEO_PROBE.VideoPacketTiming(11.264656, 11.282456),
+                target_packet_timing=VIDEO_PROBE.VideoPacketTiming(11.0, 11.279400),
             )
         )
         clipped_target = {
@@ -694,12 +704,12 @@ class VideoTimingTests(unittest.TestCase):
             "format": {"start_time": "0.0", "duration": "11.20"},
         }
         self.assertIsNone(
-            VIDEO.proven_hevc_duration_deltas(
+            VIDEO_TIMING.proven_hevc_duration_deltas(
                 source,
                 clipped_target,
                 frame_proof,
-                source_packet_timing=VIDEO.VideoPacketTiming(11.264656, 11.282456),
-                target_packet_timing=VIDEO.VideoPacketTiming(11.206789, 11.279400),
+                source_packet_timing=VIDEO_PROBE.VideoPacketTiming(11.264656, 11.282456),
+                target_packet_timing=VIDEO_PROBE.VideoPacketTiming(11.206789, 11.279400),
             )
         )
 
@@ -708,21 +718,21 @@ class VideoTimingTests(unittest.TestCase):
             "streams": [{**target["streams"][0], "time_base": "1/1"}],
         }
         self.assertIsNone(
-            VIDEO.proven_hevc_duration_deltas(
+            VIDEO_TIMING.proven_hevc_duration_deltas(
                 source,
                 coarse_target,
                 frame_proof,
-                source_packet_timing=VIDEO.VideoPacketTiming(11.264656, 11.282456),
-                target_packet_timing=VIDEO.VideoPacketTiming(11.7, 11.279400),
+                source_packet_timing=VIDEO_PROBE.VideoPacketTiming(11.264656, 11.282456),
+                target_packet_timing=VIDEO_PROBE.VideoPacketTiming(11.7, 11.279400),
             )
         )
         self.assertIsNone(
-            VIDEO.proven_hevc_duration_deltas(
+            VIDEO_TIMING.proven_hevc_duration_deltas(
                 source,
                 target,
                 frame_proof,
-                source_packet_timing=VIDEO.VideoPacketTiming(11.264656, 11.282456),
-                target_packet_timing=VIDEO.VideoPacketTiming(11.206789, 11.25),
+                source_packet_timing=VIDEO_PROBE.VideoPacketTiming(11.264656, 11.282456),
+                target_packet_timing=VIDEO_PROBE.VideoPacketTiming(11.206789, 11.25),
             )
         )
         for malformed_b_frames in (True, "1.9", "17", float("inf")):
@@ -737,12 +747,12 @@ class VideoTimingTests(unittest.TestCase):
                     ],
                 }
                 self.assertIsNone(
-                    VIDEO.proven_hevc_duration_deltas(
+                    VIDEO_TIMING.proven_hevc_duration_deltas(
                         source,
                         malformed_target,
                         frame_proof,
-                        source_packet_timing=VIDEO.VideoPacketTiming(11.264656, 11.282456),
-                        target_packet_timing=VIDEO.VideoPacketTiming(11.206789, 11.279400),
+                        source_packet_timing=VIDEO_PROBE.VideoPacketTiming(11.264656, 11.282456),
+                        target_packet_timing=VIDEO_PROBE.VideoPacketTiming(11.206789, 11.279400),
                     )
                 )
 
@@ -776,46 +786,50 @@ class VideoTimingTests(unittest.TestCase):
             "format": {"duration": "1"},
             "chapters": [],
         }
-        errors = VIDEO.compare_video_probes(source, target, "hevc", expected_dimensions=(64, 48))
+        errors = VIDEO_COMPARE.compare_video_probes(
+            source, target, "hevc", expected_dimensions=(64, 48)
+        )
         self.assertTrue(any("source video stream duration" in error for error in errors))
         self.assertTrue(any("source format duration" in error for error in errors))
         self.assertTrue(any("color_space differs" in error for error in errors))
 
     def test_hevc_frame_timing_remains_fail_closed(self) -> None:
         source = (
-            VIDEO.FrameTiming(0.0, 0.033333),
-            VIDEO.FrameTiming(0.033333, 0.050000),
-            VIDEO.FrameTiming(0.083333, 0.033333),
-            VIDEO.FrameTiming(0.116666, 0.033333),
+            VIDEO_PROBE.FrameTiming(0.0, 0.033333),
+            VIDEO_PROBE.FrameTiming(0.033333, 0.050000),
+            VIDEO_PROBE.FrameTiming(0.083333, 0.033333),
+            VIDEO_PROBE.FrameTiming(0.116666, 0.033333),
         )
         cases = {
             "frame count": source[:-1],
             "timestamp": (
                 source[0],
-                VIDEO.FrameTiming(0.043333, 0.050000),
+                VIDEO_PROBE.FrameTiming(0.043333, 0.050000),
                 *source[2:],
             ),
             "endpoint": (
                 *source[:-1],
-                VIDEO.FrameTiming(0.116666, 0.080000),
+                VIDEO_PROBE.FrameTiming(0.116666, 0.080000),
             ),
         }
         for expected, target in cases.items():
             with self.subTest(expected=expected):
-                errors, timing_proof = VIDEO.compare_hevc_frame_timings(source, target, 0.002)
+                errors, timing_proof = VIDEO_TIMING.compare_hevc_frame_timings(
+                    source, target, 0.002
+                )
                 self.assertTrue(any(expected in error.lower() for error in errors))
                 self.assertIsNone(timing_proof)
 
     def test_hevc_frame_timing_allows_decode_order_duration_reassignment(self) -> None:
         source_frames = (
-            VIDEO.FrameTiming(6.161067, 0.033289),
-            VIDEO.FrameTiming(6.194356, 0.033300),
-            VIDEO.FrameTiming(6.227656, 0.033300),
+            VIDEO_PROBE.FrameTiming(6.161067, 0.033289),
+            VIDEO_PROBE.FrameTiming(6.194356, 0.033300),
+            VIDEO_PROBE.FrameTiming(6.227656, 0.033300),
         )
         target_frames = (
-            VIDEO.FrameTiming(6.161067, 0.033300),
-            VIDEO.FrameTiming(6.194356, 0.033300),
-            VIDEO.FrameTiming(6.227656, 0.133189),
+            VIDEO_PROBE.FrameTiming(6.161067, 0.033300),
+            VIDEO_PROBE.FrameTiming(6.194356, 0.033300),
+            VIDEO_PROBE.FrameTiming(6.227656, 0.133189),
         )
         source_probe = {
             "streams": [
@@ -837,10 +851,10 @@ class VideoTimingTests(unittest.TestCase):
             ],
             "format": {"duration": "6.269896"},
         }
-        fallback = VIDEO.matching_hevc_duration_delta(
+        fallback = VIDEO_TIMING.matching_hevc_duration_delta(
             source_probe, target_probe, source_frames[-1].duration
         )
-        errors, timing_proof = VIDEO.compare_hevc_frame_timings(
+        errors, timing_proof = VIDEO_TIMING.compare_hevc_frame_timings(
             source_frames, target_frames, 0.002, fallback
         )
 
@@ -851,15 +865,16 @@ class VideoTimingTests(unittest.TestCase):
         self.assertEqual(timing_proof.endpoint_delta, 0.0)
 
         shifted_target_frames = tuple(
-            VIDEO.FrameTiming(frame.timestamp + 1.0, frame.duration) for frame in target_frames
+            VIDEO_PROBE.FrameTiming(frame.timestamp + 1.0, frame.duration)
+            for frame in target_frames
         )
-        errors, timing_proof = VIDEO.compare_hevc_frame_timings(
+        errors, timing_proof = VIDEO_TIMING.compare_hevc_frame_timings(
             source_frames,
             shifted_target_frames,
-            VIDEO.stream_timing_tolerance(
+            VIDEO_PROBE.stream_timing_tolerance(
                 source_probe["streams"][0],
                 {**target_probe["streams"][0], "time_base": "1/1"},
-                maximum=VIDEO.TIMING_ROUNDING_TOLERANCE,
+                maximum=VIDEO_PROBE.TIMING_ROUNDING_TOLERANCE,
             ),
             fallback,
         )
@@ -869,16 +884,18 @@ class VideoTimingTests(unittest.TestCase):
         target_probe["streams"][0]["duration"] = "6.293956"
         target_probe["format"]["duration"] = "6.304795"
         self.assertIsNone(
-            VIDEO.matching_hevc_duration_delta(
+            VIDEO_TIMING.matching_hevc_duration_delta(
                 source_probe, target_probe, source_frames[-1].duration
             )
         )
-        errors, timing_proof = VIDEO.compare_hevc_frame_timings(source_frames, target_frames, 0.002)
+        errors, timing_proof = VIDEO_TIMING.compare_hevc_frame_timings(
+            source_frames, target_frames, 0.002
+        )
         self.assertTrue(any("endpoint" in error.lower() for error in errors))
         self.assertIsNone(timing_proof)
 
         self.assertIsNone(
-            VIDEO.matching_hevc_duration_delta(source_probe, target_probe, float("nan"))
+            VIDEO_TIMING.matching_hevc_duration_delta(source_probe, target_probe, float("nan"))
         )
 
     def test_hevc_probe_rejects_coarse_time_base_duration_drift(self) -> None:
@@ -913,7 +930,7 @@ class VideoTimingTests(unittest.TestCase):
             "chapters": [],
         }
 
-        errors = VIDEO.compare_video_probes(
+        errors = VIDEO_COMPARE.compare_video_probes(
             source,
             target,
             "hevc",
@@ -957,7 +974,7 @@ class VideoTimingTests(unittest.TestCase):
             "format": {"duration": "279.895778"},
             "chapters": [],
         }
-        errors = VIDEO.compare_video_probes(
+        errors = VIDEO_COMPARE.compare_video_probes(
             source, target, "hevc", expected_dimensions=(1920, 1080)
         )
         self.assertTrue(any("frame count is malformed" in error.lower() for error in errors))
@@ -965,6 +982,8 @@ class VideoTimingTests(unittest.TestCase):
         source["streams"].append(dict(source["streams"][0]))
         target["streams"].append(dict(target["streams"][0]))
         self.assertEqual(
-            VIDEO.compare_video_probes(source, target, "hevc", expected_dimensions=(1920, 1080)),
+            VIDEO_COMPARE.compare_video_probes(
+                source, target, "hevc", expected_dimensions=(1920, 1080)
+            ),
             ["HEVC verification requires exactly one video stream"],
         )
