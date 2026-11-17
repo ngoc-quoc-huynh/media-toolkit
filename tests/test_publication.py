@@ -128,17 +128,17 @@ class TransformTests(unittest.TestCase):
                 mock.patch.object(operations, "apply_overrides"),
                 mock.patch.object(operations, "verify_files"),
                 contextlib.redirect_stdout(io.StringIO()) as stdout,
-            ):
-                with self.assertRaisesRegex(
+                self.assertRaisesRegex(
                     CORE.MediaError, "HEVC output is not smaller; refusing to publish"
-                ):
-                    operations.transform(
-                        source,
-                        output,
-                        mode="hevc",
-                        overrides=METADATA.Overrides(),
-                        force=True,
-                    )
+                ),
+            ):
+                operations.transform(
+                    source,
+                    output,
+                    mode="hevc",
+                    overrides=METADATA.Overrides(),
+                    force=True,
+                )
             self.assertEqual(output.read_bytes(), b"existing")
             self.assertEqual(list(directory.glob(".output.media-*")), [])
             self.assertNotIn("Output:", stdout.getvalue())
@@ -284,10 +284,12 @@ class PathSafetyTests(unittest.TestCase):
         def change_temporary(path: Path, *_: object, **__: object) -> None:
             path.write_bytes(b"changed")
 
-        with mock.patch.object(operations, "apply_overrides", side_effect=change_temporary):
-            with mock.patch.object(operations, "compare_metadata", return_value=["failure"]):
-                with self.assertRaisesRegex(CORE.MediaError, "verification failed"):
-                    operations.prepare_edit(image, METADATA.Overrides(tagadd=["test"]))
+        with (
+            mock.patch.object(operations, "apply_overrides", side_effect=change_temporary),
+            mock.patch.object(operations, "compare_metadata", return_value=["failure"]),
+            self.assertRaisesRegex(CORE.MediaError, "verification failed"),
+        ):
+            operations.prepare_edit(image, METADATA.Overrides(tagadd=["test"]))
         self.assertEqual(image.read_bytes(), b"original")
 
     def test_batch_publication_rolls_back_on_failure(self) -> None:
@@ -310,9 +312,11 @@ class PathSafetyTests(unittest.TestCase):
                 raise OSError("simulated publication failure")
             real_link(source, target, **kwargs)
 
-        with mock.patch.object(operations.os, "link", side_effect=fail_second):
-            with self.assertRaisesRegex(CORE.MediaError, "publication failed"):
-                operations.publish_edits(prepared)
+        with (
+            mock.patch.object(operations.os, "link", side_effect=fail_second),
+            self.assertRaisesRegex(CORE.MediaError, "publication failed"),
+        ):
+            operations.publish_edits(prepared)
         self.assertEqual(first.read_bytes(), b"first-old")
         self.assertEqual(second.read_bytes(), b"second-old")
 

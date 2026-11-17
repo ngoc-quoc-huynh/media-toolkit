@@ -35,9 +35,11 @@ class MetadataWriteTests(unittest.TestCase):
             ):
                 with self.subTest(operation=operation, returncode=returncode):
                     result = subprocess.CompletedProcess([], returncode, stdout, stderr)
-                    with mock.patch.object(metadata, "run", return_value=result):
-                        with self.assertRaises(core.MediaError) as raised:
-                            metadata._run_metadata_write(["exiftool"], operation)
+                    with (
+                        mock.patch.object(metadata, "run", return_value=result),
+                        self.assertRaises(core.MediaError) as raised,
+                    ):
+                        metadata._run_metadata_write(["exiftool"], operation)
                     detail = ((stdout or "") + (stderr or "")).strip()
                     self.assertEqual(
                         str(raised.exception), f"ExifTool metadata {operation} failed: {detail}"
@@ -189,8 +191,10 @@ class ImageMetadataCopyTests(unittest.TestCase):
                 real_run(["exiftool", "-overwrite_original", "-Orientation#=6", command[-1]])
             return result
 
-        with mock.patch.object(metadata, "run", side_effect=drop_orientation):
-            with self.assertRaisesRegex(core.MediaError, "orientation or dimensions"):
-                operations.metadata_copy(source, target)
+        with (
+            mock.patch.object(metadata, "run", side_effect=drop_orientation),
+            self.assertRaisesRegex(core.MediaError, "orientation or dimensions"),
+        ):
+            operations.metadata_copy(source, target)
         self.assertEqual(target.read_bytes(), before)
         self.assertEqual(set(self.root.iterdir()), {source, target})

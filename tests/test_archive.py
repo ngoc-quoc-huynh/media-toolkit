@@ -729,9 +729,11 @@ class ArchiveMoveTests(unittest.TestCase):
         self.assertTrue(self.source.exists())
 
     def test_help_documents_default_move_exception_and_opt_out(self) -> None:
-        with contextlib.redirect_stdout(io.StringIO()) as stdout:
-            with self.assertRaisesRegex(SystemExit, "0"):
-                MEDIA.main(["validate", "--help"])
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as stdout,
+            self.assertRaisesRegex(SystemExit, "0"),
+        ):
+            MEDIA.main(["validate", "--help"])
         self.assertIn("--no-move-failed", stdout.getvalue())
         self.assertIn("failed/", stdout.getvalue())
         self.assertIn("named failed", " ".join(stdout.getvalue().split()))

@@ -88,14 +88,14 @@ class PngChunkTests(unittest.TestCase):
     def test_animation_chunks_are_refused_even_with_png_mime(self) -> None:
         for kind in (b"acTL", b"fcTL", b"fdAT"):
             self.path.write_bytes(SIGNATURE + chunk(kind, b""))
-            with mock.patch.object(
-                metadata, "exif_json", return_value={"File:Main:MIMEType": "image/png"}
+            with (
+                mock.patch.object(
+                    metadata, "exif_json", return_value={"File:Main:MIMEType": "image/png"}
+                ),
+                self.subTest(kind=kind),
+                self.assertRaisesRegex(core.MediaError, "APNG rotation"),
             ):
-                with (
-                    self.subTest(kind=kind),
-                    self.assertRaisesRegex(core.MediaError, "APNG rotation"),
-                ):
-                    metadata.image_rotation_metadata(self.path)
+                metadata.image_rotation_metadata(self.path)
         with self.assertRaisesRegex(core.MediaError, "APNG rotation"):
             metadata.validate_image_rotation_metadata({"File:Main:MIMEType": "image/apng"})
 
@@ -179,15 +179,19 @@ class PngPreservationIntegrationTests(unittest.TestCase):
         def corrupt_output(path: Path, *_: object, **__: object) -> None:
             path.write_bytes(png([(b"PLTE", PALETTE[3:] + PALETTE[:3])], orientation=6))
 
-        with mock.patch.object(operations, "apply_overrides", side_effect=corrupt_output):
-            with self.assertRaisesRegex(core.MediaError, "PNG:Main:PreservationHash"):
-                cli.main([str(self.source), "-r", "-90"])
+        with (
+            mock.patch.object(operations, "apply_overrides", side_effect=corrupt_output),
+            self.assertRaisesRegex(core.MediaError, "PNG:Main:PreservationHash"),
+        ):
+            cli.main([str(self.source), "-r", "-90"])
         self.assertEqual(self.source.read_bytes(), original)
         self.source.write_bytes(png([(b"PLTE", PALETTE)], second_frame=b"\0\1"))
         original = self.source.read_bytes()
-        with mock.patch.object(metadata, "run", wraps=metadata.run) as run:
-            with self.assertRaisesRegex(core.MediaError, "APNG rotation"):
-                cli.main([str(self.source), "-r", "-90"])
+        with (
+            mock.patch.object(metadata, "run", wraps=metadata.run) as run,
+            self.assertRaisesRegex(core.MediaError, "APNG rotation"),
+        ):
+            cli.main([str(self.source), "-r", "-90"])
         self.assertFalse(any("-overwrite_original" in call.args[0] for call in run.call_args_list))
         self.assertEqual(self.source.read_bytes(), original)
         self.assertEqual(list(self.directory.iterdir()), [self.source])

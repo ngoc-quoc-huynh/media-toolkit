@@ -56,9 +56,8 @@ def audio_timing_file(
 
 class BoxTests(unittest.TestCase):
     def write_mp4(self, content: bytes) -> Path:
-        temporary = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
-        temporary.write(content)
-        temporary.close()
+        with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as temporary:
+            temporary.write(content)
         self.addCleanup(Path(temporary.name).unlink, missing_ok=True)
         return Path(temporary.name)
 
@@ -261,16 +260,15 @@ class BoxTests(unittest.TestCase):
         source = self.write_mp4(audio_timing_file(((8163, 0, 1, 0),)))
         common = ["-copyts", "-avoid_negative_ts", "disabled", "-movie_timescale", "48000"]
         for bases, expected in (
-            (("1/600",), common + ["-video_track_timescale", "600"]),
-            (("1/600", "1/600"), common + ["-video_track_timescale", "600"]),
+            (("1/600",), [*common, "-video_track_timescale", "600"]),
+            (("1/600", "1/600"), [*common, "-video_track_timescale", "600"]),
             (("1/600", "1/90000"), common),
         ):
             with self.subTest(bases=bases):
                 data = {"streams": [{"codec_type": "video", "time_base": base} for base in bases]}
                 self.assertEqual(VIDEO.preservation_timing_arguments(source, data), expected)
         for base in (None, "N/A", "0/600", "-1/600"):
-            with self.subTest(base=base):
-                with self.assertRaises(CORE.MediaError):
-                    VIDEO.preservation_timing_arguments(
-                        source, {"streams": [{"codec_type": "video", "time_base": base}]}
-                    )
+            with self.subTest(base=base), self.assertRaises(CORE.MediaError):
+                VIDEO.preservation_timing_arguments(
+                    source, {"streams": [{"codec_type": "video", "time_base": base}]}
+                )

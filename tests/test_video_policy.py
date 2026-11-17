@@ -60,20 +60,22 @@ class HevcPolicyTests(unittest.TestCase):
             VIDEO.assert_hevc_supported(hevc_data)
         VIDEO.assert_hevc_supported(hevc_data, max_long_edge=1920)
         for pixel_format in ("yuv422p10le", "yuv444p", "yuv420p12le"):
-            with self.subTest(pixel_format=pixel_format):
-                with self.assertRaisesRegex(CORE.MediaError, "could discard chroma or bit-depth"):
-                    VIDEO.assert_hevc_supported(
-                        {
-                            "streams": [
-                                {
-                                    "codec_type": "video",
-                                    "codec_name": "h264",
-                                    "pix_fmt": pixel_format,
-                                    "field_order": "progressive",
-                                }
-                            ],
-                        }
-                    )
+            with (
+                self.subTest(pixel_format=pixel_format),
+                self.assertRaisesRegex(CORE.MediaError, "could discard chroma or bit-depth"),
+            ):
+                VIDEO.assert_hevc_supported(
+                    {
+                        "streams": [
+                            {
+                                "codec_type": "video",
+                                "codec_name": "h264",
+                                "pix_fmt": pixel_format,
+                                "field_order": "progressive",
+                            }
+                        ],
+                    }
+                )
 
     def test_hevc_reencoding_error_precedes_field_order_validation(self) -> None:
         for field_order in (None, "unknown", "tt", "bb", "tb", "bt"):
@@ -89,9 +91,11 @@ class HevcPolicyTests(unittest.TestCase):
                     stream["field_order"] = field_order
                 data = {"streams": [stream]}
                 for max_long_edge in (None, 3840):
-                    with self.subTest(max_long_edge=max_long_edge):
-                        with self.assertRaisesRegex(CORE.MediaError, "already uses HEVC"):
-                            VIDEO.assert_hevc_supported(data, max_long_edge=max_long_edge)
+                    with (
+                        self.subTest(max_long_edge=max_long_edge),
+                        self.assertRaisesRegex(CORE.MediaError, "already uses HEVC"),
+                    ):
+                        VIDEO.assert_hevc_supported(data, max_long_edge=max_long_edge)
                 with self.assertRaisesRegex(CORE.MediaError, "field order"):
                     VIDEO.assert_hevc_supported(data, max_long_edge=1920)
 
@@ -141,16 +145,16 @@ class HevcPolicyTests(unittest.TestCase):
                         (*frames[:1], VIDEO.FrameTiming(1, 1, True)),
                         (*frames[:1], VIDEO.FrameTiming(1, 1)),
                     ):
-                        with self.subTest(frames=invalid):
-                            with mock.patch.object(
-                                VIDEO, "video_frame_timings", return_value=invalid
-                            ):
-                                with self.assertRaisesRegex(CORE.MediaError, "field order"):
-                                    VIDEO.assert_hevc_supported(
-                                        {"streams": [stream]},
-                                        max_long_edge=1920,
-                                        source=Path("source.mp4"),
-                                    )
+                        with (
+                            self.subTest(frames=invalid),
+                            mock.patch.object(VIDEO, "video_frame_timings", return_value=invalid),
+                            self.assertRaisesRegex(CORE.MediaError, "field order"),
+                        ):
+                            VIDEO.assert_hevc_supported(
+                                {"streams": [stream]},
+                                max_long_edge=1920,
+                                source=Path("source.mp4"),
+                            )
 
     def test_hevc_does_not_decode_known_field_order_or_ineligible_input(self) -> None:
         stream = {
@@ -162,12 +166,14 @@ class HevcPolicyTests(unittest.TestCase):
         with mock.patch.object(VIDEO, "video_frame_timings") as decode:
             VIDEO.assert_hevc_supported({"streams": [stream]}, source=Path("source.mp4"))
             for field_order in ("tt", "bb", "tb", "bt", "invalid", ""):
-                with self.subTest(field_order=field_order):
-                    with self.assertRaisesRegex(CORE.MediaError, "field order"):
-                        VIDEO.assert_hevc_supported(
-                            {"streams": [{**stream, "field_order": field_order}]},
-                            source=Path("source.mp4"),
-                        )
+                with (
+                    self.subTest(field_order=field_order),
+                    self.assertRaisesRegex(CORE.MediaError, "field order"),
+                ):
+                    VIDEO.assert_hevc_supported(
+                        {"streams": [{**stream, "field_order": field_order}]},
+                        source=Path("source.mp4"),
+                    )
             with self.assertRaisesRegex(CORE.MediaError, "already uses HEVC"):
                 VIDEO.assert_hevc_supported(
                     {"streams": [{**stream, "codec_name": "hevc", "field_order": "unknown"}]},
@@ -222,18 +228,20 @@ class HevcPolicyTests(unittest.TestCase):
                 with self.subTest(invalid_side=invalid_side, interlaced=interlaced):
                     decoded = [frames, frames]
                     decoded[invalid_side] = (frames[0], VIDEO.FrameTiming(1, 1, interlaced))
-                    with mock.patch.object(VIDEO, "video_frame_timings", side_effect=decoded):
-                        with self.assertRaisesRegex(CORE.MediaError, "field order"):
-                            VIDEO._compare_video_probe_metadata(
-                                Path("source.mp4"),
-                                Path("target.mp4"),
-                                source,
-                                target,
-                                "hevc",
-                                (64, 48),
-                                False,
-                                None,
-                            )
+                    with (
+                        mock.patch.object(VIDEO, "video_frame_timings", side_effect=decoded),
+                        self.assertRaisesRegex(CORE.MediaError, "field order"),
+                    ):
+                        VIDEO._compare_video_probe_metadata(
+                            Path("source.mp4"),
+                            Path("target.mp4"),
+                            source,
+                            target,
+                            "hevc",
+                            (64, 48),
+                            False,
+                            None,
+                        )
 
     def test_fixed_hevc_arguments_and_expected_dimensions(self) -> None:
         self.assertEqual(
@@ -350,14 +358,16 @@ class HevcPolicyTests(unittest.TestCase):
         self.assertTrue(VIDEO.hevc_downscale_requested({"width": 3840, "height": 2160}, 1920))
         self.assertTrue(VIDEO.hevc_downscale_requested({"width": 2160, "height": 3840}, 1920))
         for sample_aspect_ratio in ("N/A", "0:1", "invalid"):
-            with self.subTest(sample_aspect_ratio=sample_aspect_ratio):
-                with self.assertRaisesRegex(CORE.MediaError, "Malformed video sample aspect ratio"):
-                    VIDEO.hevc_display_dimensions(
-                        {
-                            "width": 3840,
-                            "height": 2160,
-                            "sample_aspect_ratio": sample_aspect_ratio,
-                        }
-                    )
+            with (
+                self.subTest(sample_aspect_ratio=sample_aspect_ratio),
+                self.assertRaisesRegex(CORE.MediaError, "Malformed video sample aspect ratio"),
+            ):
+                VIDEO.hevc_display_dimensions(
+                    {
+                        "width": 3840,
+                        "height": 2160,
+                        "sample_aspect_ratio": sample_aspect_ratio,
+                    }
+                )
         anamorphic = {"width": 96, "height": 64, "sample_aspect_ratio": "2:1"}
         self.assertEqual(VIDEO.expected_hevc_dimensions(anamorphic, 96), (96, 32))

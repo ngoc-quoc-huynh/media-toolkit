@@ -20,9 +20,11 @@ class ShortInterfaceTests(unittest.TestCase):
     def test_optional_output_rejects_empty_input(self) -> None:
         for command in ("hevc", "remux"):
             for source in ("",):
-                with self.subTest(command=command, source=source):
-                    with self.assertRaisesRegex(CORE.MediaError, "Source"):
-                        MEDIA.main([command, source])
+                with (
+                    self.subTest(command=command, source=source),
+                    self.assertRaisesRegex(CORE.MediaError, "Source"),
+                ):
+                    MEDIA.main([command, source])
 
     def test_transform_optional_output_dispatch(self) -> None:
         for command in ("hevc", "remux"):
@@ -129,9 +131,11 @@ class ShortInterfaceTests(unittest.TestCase):
                         )
 
     def test_version_uses_package_version(self) -> None:
-        with contextlib.redirect_stdout(io.StringIO()) as stdout:
-            with self.assertRaisesRegex(SystemExit, "0"):
-                MEDIA.main(["--version"])
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as stdout,
+            self.assertRaisesRegex(SystemExit, "0"),
+        ):
+            MEDIA.main(["--version"])
         self.assertEqual(stdout.getvalue(), f"media {media.__version__}\n")
 
     def test_package_declares_only_media_entrypoint(self) -> None:
@@ -263,20 +267,18 @@ class ShortInterfaceTests(unittest.TestCase):
             external.write_bytes(b"external")
             self.addCleanup(external.unlink, missing_ok=True)
             symlink = directory / "linked.jpg"
-            try:
+            with contextlib.suppress(OSError):
                 symlink.symlink_to(external)
-            except OSError:
-                pass
             overrides = METADATA.Overrides(tagadd=["context/friends"])
             prepared = [
                 OPERATIONS.PreparedEdit(path, directory / f".{path.name}.prepared", (0, 0, 0, 0))
                 for path in expected
             ]
-            with mock.patch.object(
-                OPERATIONS, "prepare_edit", side_effect=prepared
-            ) as prepare_edit:
-                with mock.patch.object(OPERATIONS, "publish_edits") as publish_edits:
-                    OPERATIONS.edit_directory(directory, overrides)
+            with (
+                mock.patch.object(OPERATIONS, "prepare_edit", side_effect=prepared) as prepare_edit,
+                mock.patch.object(OPERATIONS, "publish_edits") as publish_edits,
+            ):
+                OPERATIONS.edit_directory(directory, overrides)
         self.assertEqual(
             prepare_edit.call_args_list,
             [mock.call(path, overrides) for path in expected],

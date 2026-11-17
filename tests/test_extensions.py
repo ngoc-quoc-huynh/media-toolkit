@@ -222,9 +222,11 @@ class ExtensionFixTests(unittest.TestCase):
                 raise OSError("simulated unlink failure")
             unlink(path, *args, **kwargs)
 
-        with mock.patch.object(Path, "unlink", autospec=True, side_effect=fail_second):
-            with self.assertRaisesRegex(CORE.MediaError, "simulated unlink failure"):
-                OPERATIONS.publish_extension_fixes(fixes)
+        with (
+            mock.patch.object(Path, "unlink", autospec=True, side_effect=fail_second),
+            self.assertRaisesRegex(CORE.MediaError, "simulated unlink failure"),
+        ):
+            OPERATIONS.publish_extension_fixes(fixes)
         self.assertEqual(set(self.directory.iterdir()), {self.source, second})
         self.assertEqual(second.read_bytes(), b"second")
 
@@ -248,9 +250,9 @@ class ExtensionFixTests(unittest.TestCase):
         with (
             mock.patch.object(Path, "unlink", autospec=True, side_effect=fail_second),
             mock.patch.object(OPERATIONS.os, "link", side_effect=fail_restore),
+            self.assertRaisesRegex(CORE.MediaError, "Rollback incomplete") as error,
         ):
-            with self.assertRaisesRegex(CORE.MediaError, "Rollback incomplete") as error:
-                OPERATIONS.publish_extension_fixes(fixes)
+            OPERATIONS.publish_extension_fixes(fixes)
         self.assertIn(str(self.output), str(error.exception))
         self.assertEqual(self.output.read_bytes(), b"synthetic image contents and metadata")
         self.assertEqual(second.read_bytes(), b"second")

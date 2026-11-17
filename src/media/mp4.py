@@ -233,7 +233,9 @@ def restore_audio_edit_lists(source: Path, target: Path) -> None:
         raise MediaError("Cannot restore copied audio edits: track layout or movie clock differs.")
     writes: list[tuple[int, bytes]] = []
     track_durations: list[int] = []
-    for source_boxes, source_track, target_track in zip(source_audio, source_tracks, target_tracks):
+    for source_boxes, source_track, target_track in zip(
+        source_audio, source_tracks, target_tracks, strict=True
+    ):
         tkhd = _one_box(
             target, read_boxes(target, target_track.payload_offset, target_track.end), "tkhd"
         )

@@ -1,5 +1,6 @@
 """ExifTool metadata operations and exact Xiaomi atom restoration."""
 
+import contextlib
 import datetime as dt
 import filecmp
 import hashlib
@@ -295,13 +296,11 @@ def image_gps_values(metadata: dict[str, Any]) -> dict[str, tuple[float, float]]
                 longitude = -abs(longitude)
             values["EXIF"] = (latitude, longitude)
     if XMP_GPS_LATITUDE_TAG in metadata and XMP_GPS_LONGITUDE_TAG in metadata:
-        try:
+        with contextlib.suppress(TypeError, ValueError):
             values["XMP-exif"] = (
                 float(metadata[XMP_GPS_LATITUDE_TAG]),
                 float(metadata[XMP_GPS_LONGITUDE_TAG]),
             )
-        except TypeError, ValueError:
-            pass
     return values
 
 
@@ -803,7 +802,7 @@ def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
     cleanup.append(str(target))
     _run_metadata_write(cleanup, "cleanup")
 
-    command = exif_write_base(False) + ["-TagsFromFile", str(source)]
+    command = [*exif_write_base(False), "-TagsFromFile", str(source)]
     if geometry is not None:
         command.extend(
             [
@@ -1001,11 +1000,9 @@ def is_expected_capture_date(value: str | None, date: str, kind: str) -> bool:
             tzinfo=dt.timezone(sign * dt.timedelta(hours=hours, minutes=minutes))
         )
     else:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
-    expected_utc = dt.datetime.strptime(expected, "%Y:%m:%d %H:%M:%S").replace(
-        tzinfo=dt.timezone.utc
-    )
-    return parsed.astimezone(dt.timezone.utc) == expected_utc
+        parsed = parsed.replace(tzinfo=dt.UTC)
+    expected_utc = dt.datetime.strptime(expected, "%Y:%m:%d %H:%M:%S").replace(tzinfo=dt.UTC)
+    return parsed.astimezone(dt.UTC) == expected_utc
 
 
 def date_values(metadata: dict[str, Any], kind: str) -> dict[str, str]:

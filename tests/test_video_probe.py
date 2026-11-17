@@ -225,11 +225,13 @@ class VideoProbeTests(unittest.TestCase):
             ("0", "0"),
             ("0", "-1"),
         ):
-            with self.subTest(timestamp=timestamp, duration=duration):
-                with self.assertRaisesRegex(MediaError, "Malformed video frame timing"):
-                    self.read_frames(
-                        f"best_effort_timestamp_time={timestamp}|duration_time={duration}\n"
-                    )
+            with (
+                self.subTest(timestamp=timestamp, duration=duration),
+                self.assertRaisesRegex(MediaError, "Malformed video frame timing"),
+            ):
+                self.read_frames(
+                    f"best_effort_timestamp_time={timestamp}|duration_time={duration}\n"
+                )
 
     def test_video_frame_timings_rejects_non_objects_and_non_increasing_timestamps(self) -> None:
         frame = "best_effort_timestamp_time=1|duration_time=1|interlaced_frame=0\n"
@@ -275,9 +277,11 @@ class VideoProbeTests(unittest.TestCase):
             ("invalid", "", 0),
             (valid, "failed", 1),
         ):
-            with self.subTest(output=output, diagnostics=diagnostics, returncode=returncode):
-                with self.assertRaises(MediaError):
-                    self.read_frames(output, diagnostics, returncode)
+            with (
+                self.subTest(output=output, diagnostics=diagnostics, returncode=returncode),
+                self.assertRaises(MediaError),
+            ):
+                self.read_frames(output, diagnostics, returncode)
 
     def test_excluded_frame_side_data_and_compact_output(self) -> None:
         frames = self.read_frames(

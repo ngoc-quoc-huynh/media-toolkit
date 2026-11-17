@@ -284,23 +284,23 @@ class ProgressTests(unittest.TestCase):
             "speed=1.05x\nprogress=continue\nprogress=end\n"
         )
         process.wait.return_value = 0
-        with mock.patch.object(operations, "require_tool", return_value="ffmpeg"):
-            with mock.patch.object(operations.subprocess, "Popen", return_value=process) as popen:
-                with mock.patch.object(
-                    operations.time, "monotonic", side_effect=[10.0, 11.0, 12.0, 13.0]
-                ):
-                    terminal = io.StringIO()
-                    terminal.isatty = lambda: True
-                    with (
-                        mock.patch.dict(os.environ, {"TERM": "xterm"}),
-                        contextlib.redirect_stderr(terminal) as stderr,
-                    ):
-                        operations.ffmpeg_run(
-                            ["-i", "input.mp4", "output.mp4"],
-                            label="Encoding",
-                            duration_seconds=10.0,
-                            show_eta=True,
-                        )
+        with (
+            mock.patch.object(operations, "require_tool", return_value="ffmpeg"),
+            mock.patch.object(operations.subprocess, "Popen", return_value=process) as popen,
+            mock.patch.object(operations.time, "monotonic", side_effect=[10.0, 11.0, 12.0, 13.0]),
+        ):
+            terminal = io.StringIO()
+            terminal.isatty = lambda: True
+            with (
+                mock.patch.dict(os.environ, {"TERM": "xterm"}),
+                contextlib.redirect_stderr(terminal) as stderr,
+            ):
+                operations.ffmpeg_run(
+                    ["-i", "input.mp4", "output.mp4"],
+                    label="Encoding",
+                    duration_seconds=10.0,
+                    show_eta=True,
+                )
         command = popen.call_args.args[0]
         self.assertEqual(command[5:7], ["-stats_period", "1"])
         self.assertIn("-progress", command)
@@ -313,11 +313,11 @@ class ProgressTests(unittest.TestCase):
         process = mock.Mock()
         process.stderr = io.StringIO("frame=42\nprogress=continue\nprogress=end\n")
         process.wait.return_value = 0
-        with mock.patch.object(operations, "require_tool", return_value="ffmpeg"):
-            with mock.patch.object(operations.subprocess, "Popen", return_value=process):
-                with mock.patch.object(
-                    operations.time, "monotonic", side_effect=[10.0, 11.0, 12.0, 13.0]
-                ):
-                    with contextlib.redirect_stderr(io.StringIO()) as stderr:
-                        operations.ffmpeg_run(["-i", "input.mp4", "output.mp4"])
+        with (
+            mock.patch.object(operations, "require_tool", return_value="ffmpeg"),
+            mock.patch.object(operations.subprocess, "Popen", return_value=process),
+            mock.patch.object(operations.time, "monotonic", side_effect=[10.0, 11.0, 12.0, 13.0]),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            operations.ffmpeg_run(["-i", "input.mp4", "output.mp4"])
         self.assertEqual(stderr.getvalue(), "Processing complete: elapsed 00:00:03\n")

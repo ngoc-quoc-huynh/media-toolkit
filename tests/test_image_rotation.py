@@ -30,9 +30,11 @@ class ImageRotationTests(unittest.TestCase):
                 metadata.image_rotation_metadata(Path("image.jpg"))["XMP-tiff:Main:Orientation"], 1
             )
         raw["IFD0:Main:Copy2:Orientation"] = 1
-        with mock.patch.object(metadata, "exif_json", return_value=raw):
-            with self.assertRaisesRegex(core.MediaError, "Ambiguous"):
-                metadata.image_rotation_metadata(Path("image.jpg"))
+        with (
+            mock.patch.object(metadata, "exif_json", return_value=raw),
+            self.assertRaisesRegex(core.MediaError, "Ambiguous"),
+        ):
+            metadata.image_rotation_metadata(Path("image.jpg"))
 
     def test_cli_routes_rotation_as_an_image_edit(self) -> None:
         for angle in metadata.IMAGE_ROTATIONS:
@@ -263,11 +265,13 @@ class ImageRotationIntegrationTests(unittest.TestCase):
     def test_failure_and_symlink_leave_original_untouched(self) -> None:
         path = self.make_image(".jpg")
         original = path.read_bytes()
-        with mock.patch.object(
-            video, "compare_image_rotation", return_value=["synthetic hash mismatch"]
+        with (
+            mock.patch.object(
+                video, "compare_image_rotation", return_value=["synthetic hash mismatch"]
+            ),
+            self.assertRaisesRegex(core.MediaError, "hash mismatch"),
         ):
-            with self.assertRaisesRegex(core.MediaError, "hash mismatch"):
-                cli.main([str(path), "-r", "90"])
+            cli.main([str(path), "-r", "90"])
         self.assertEqual(path.read_bytes(), original)
         link = self.directory / "link.jpg"
         link.symlink_to(path)

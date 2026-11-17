@@ -31,16 +31,18 @@ class VideoTimingTests(unittest.TestCase):
             ),
         )
         for source_span, target_span, frames, expected in cases:
-            with self.subTest(source_span=source_span, target_span=target_span, frames=frames):
-                with mock.patch.object(
+            with (
+                self.subTest(source_span=source_span, target_span=target_span, frames=frames),
+                mock.patch.object(
                     VIDEO, "video_edit_duration", side_effect=(source_span, target_span)
-                ):
-                    self.assertEqual(
-                        VIDEO._hevc_edit_span_matches(
-                            Path("source.mov"), Path("target.mp4"), source_frames, frames
-                        ),
-                        expected,
-                    )
+                ),
+            ):
+                self.assertEqual(
+                    VIDEO._hevc_edit_span_matches(
+                        Path("source.mov"), Path("target.mp4"), source_frames, frames
+                    ),
+                    expected,
+                )
 
     def test_hevc_edit_span_proof_handles_reordering_without_accepting_clipping(self) -> None:
         source_stream = {
@@ -383,9 +385,11 @@ class VideoTimingTests(unittest.TestCase):
             "data_hash=SHA256:" + "b" * 64 + "\n"
         )
         process.wait.return_value = 0
-        with mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"):
-            with mock.patch.object(VIDEO.subprocess, "Popen", return_value=process):
-                digests = VIDEO.remux_packet_digests(Path("source.mp4"), (1,))
+        with (
+            mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
+            mock.patch.object(VIDEO.subprocess, "Popen", return_value=process),
+        ):
+            digests = VIDEO.remux_packet_digests(Path("source.mp4"), (1,))
         self.assertEqual(len(digests), 1)
         self.assertEqual(digests[0].count, 1)
 

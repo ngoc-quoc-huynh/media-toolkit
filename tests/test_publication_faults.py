@@ -99,7 +99,7 @@ class FaultInjector:
 
         return operation
 
-    def __enter__(self) -> "FaultInjector":
+    def __enter__(self) -> FaultInjector:
         self.patches = [
             mock.patch.object(owner, name, self.wrap(name, getattr(owner, name)))
             for owner, name in FAULT_TARGETS

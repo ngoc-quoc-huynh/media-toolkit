@@ -270,7 +270,7 @@ class _RemuxPacketState:
         return tuple(
             PacketDigest(count, digest.hexdigest(), trailing_discard)
             for count, digest, trailing_discard in zip(
-                self.counts, self.digests, self.trailing_discards
+                self.counts, self.digests, self.trailing_discards, strict=True
             )
         )
 
@@ -541,7 +541,7 @@ def copied_stream_packet_spec(
     target_streams = list(target.get("streams", []))
     if len(source_streams) != len(target_streams) or any(
         source_stream.get("codec_type") != target_stream.get("codec_type")
-        for source_stream, target_stream in zip(source_streams, target_streams)
+        for source_stream, target_stream in zip(source_streams, target_streams, strict=True)
     ):
         return None
     source_indexes = stream_indexes(source)
@@ -592,9 +592,7 @@ def video_streams(data: dict[str, Any]) -> tuple[dict[str, Any], ...]:
 
 def effective_dimensions(stream: dict[str, Any]) -> tuple[int, int]:
     width, height = int(stream.get("width") or 0), int(stream.get("height") or 0)
-    return (
-        (height, width) if int(round(abs(stream_rotation(stream)))) % 180 == 90 else (width, height)
-    )
+    return (height, width) if round(abs(stream_rotation(stream))) % 180 == 90 else (width, height)
 
 
 def sample_aspect_ratio(stream: dict[str, Any]) -> Fraction | None:
@@ -644,8 +642,9 @@ def stream_timing_tolerance(
         time_base_seconds(source_stream.get("time_base")),
         time_base_seconds(target_stream.get("time_base")),
     )
-    candidates = (TIMING_ROUNDING_TOLERANCE,) + tuple(
-        value for value in time_bases if value is not None
+    candidates = (
+        TIMING_ROUNDING_TOLERANCE,
+        *(value for value in time_bases if value is not None),
     )
     tolerance = max(candidates)
     return tolerance if maximum is None else min(tolerance, maximum)
@@ -661,7 +660,7 @@ def compare_hevc_frame_timings(
         return [f"Video frame count differs: {len(source_frames)} -> {len(target_frames)}"], None
     if not source_frames:
         return ["Video frame timing is unavailable"], None
-    for position, (source, target) in enumerate(zip(source_frames, target_frames)):
+    for position, (source, target) in enumerate(zip(source_frames, target_frames, strict=True)):
         if not math.isclose(source.timestamp, target.timestamp, rel_tol=0.0, abs_tol=tolerance):
             return [
                 f"Video frame {position} timestamp differs: "
@@ -702,7 +701,7 @@ def compare_remux_packet_digests(
     if len(source) != len(target):
         return [f"Packet stream count differs: {len(source)} -> {len(target)}"]
     errors: list[str] = []
-    for position, (source_digest, target_digest) in enumerate(zip(source, target)):
+    for position, (source_digest, target_digest) in enumerate(zip(source, target, strict=True)):
         stream_position = (
             stream_positions[position]
             if stream_positions is not None and position < len(stream_positions)
@@ -766,7 +765,7 @@ def compare_chapters(
     if len(source) != len(target):
         return [f"Chapter count differs: {len(source)} -> {len(target)}"]
     errors: list[str] = []
-    for position, (source_chapter, target_chapter) in enumerate(zip(source, target)):
+    for position, (source_chapter, target_chapter) in enumerate(zip(source, target, strict=True)):
         if not isinstance(source_chapter, dict) or not isinstance(target_chapter, dict):
             errors.append(f"Chapter {position} data is malformed")
             continue
@@ -1441,7 +1440,7 @@ def compare_video_probes(
         errors = _compare_hevc_probe_durations(source_probe, target_probe)
     else:
         errors = []
-    for position, (source, target) in enumerate(zip(source_streams, target_streams)):
+    for position, (source, target) in enumerate(zip(source_streams, target_streams, strict=True)):
         errors.extend(
             _compare_probe_stream(
                 position,
@@ -1486,7 +1485,8 @@ def _compare_gps_coordinates(
             return [f"Unexpected GPS coordinates: {actual_gps}"]
         return []
     if actual_gps is None or any(
-        not math.isclose(left, right, abs_tol=1e-7) for left, right in zip(expected_gps, actual_gps)
+        not math.isclose(left, right, abs_tol=1e-7)
+        for left, right in zip(expected_gps, actual_gps, strict=True)
     ):
         return [f"GPS differs: expected {expected_gps}, got {actual_gps}"]
     return []
@@ -1498,7 +1498,8 @@ def _compare_image_gps_values(
     errors: list[str] = []
     for representation, value in image_gps_values(target_meta).items():
         if any(
-            not math.isclose(left, right, abs_tol=1e-7) for left, right in zip(expected_gps, value)
+            not math.isclose(left, right, abs_tol=1e-7)
+            for left, right in zip(expected_gps, value, strict=True)
         ):
             errors.append(f"{representation} GPS differs: expected {expected_gps}, got {value}")
     return errors
@@ -1729,7 +1730,7 @@ def _hevc_edit_span_matches(
         and math.isclose(target_span, endpoint, rel_tol=0.0, abs_tol=TIMING_ROUNDING_TOLERANCE)
         and all(
             math.isclose(a.timestamp, b.timestamp, rel_tol=0.0, abs_tol=TIMING_ROUNDING_TOLERANCE)
-            for a, b in zip(source_frames, target_frames)
+            for a, b in zip(source_frames, target_frames, strict=True)
         )
     )
 
@@ -1783,7 +1784,7 @@ def _compare_copied_stream_packet_metadata(
     if errors:
         return errors, None
     proof: list[PacketDigest | None] = [None for _ in source_probe.get("streams", [])]
-    for position, digest in zip(copied_positions, source_packet_digests):
+    for position, digest in zip(copied_positions, source_packet_digests, strict=True):
         proof[position] = digest
     return [], tuple(proof)
 
@@ -2083,7 +2084,7 @@ def hevc_display_dimensions(source_stream: dict[str, Any]) -> tuple[Fraction, Fr
             f"Malformed video sample aspect ratio: {source_stream['sample_aspect_ratio']}"
         )
     ratio = ratio or Fraction(1)
-    rotated = int(round(abs(stream_rotation(source_stream)))) % 180 == 90
+    rotated = round(abs(stream_rotation(source_stream))) % 180 == 90
     display_width = Fraction(width) if rotated else Fraction(width) * ratio
     display_height = Fraction(height) * ratio if rotated else Fraction(height)
     return display_width, display_height
