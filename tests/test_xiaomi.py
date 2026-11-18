@@ -1,5 +1,4 @@
 import os
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -13,9 +12,6 @@ import media.operations as OPERATIONS
 @unittest.skipUnless(os.environ.get("MEDIA_XIAOMI_FIXTURE"), "MEDIA_XIAOMI_FIXTURE is not set")
 class XiaomiIntegrationTests(unittest.TestCase):
     def test_xiaomi_atoms_survive_stream_copy(self) -> None:
-        for tool in ("ffmpeg", "ffprobe", "exiftool", "mp4extract", "mp4edit"):
-            if shutil.which(tool) is None:
-                self.skipTest(f"{tool} is unavailable")
         source = Path(os.environ["MEDIA_XIAOMI_FIXTURE"]).resolve()
         before_hash = METADATA.file_hash(source)
         before_stat = source.stat()

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import requires_tools
+from helpers import macos_only
 
 from media import core, metadata, operations
 
@@ -94,7 +94,6 @@ class XiaomiTemporaryTests(unittest.TestCase):
             self.assertEqual(list(target.parent.iterdir()), [target])
 
 
-@requires_tools("ffmpeg", "exiftool")
 class ImageMetadataCopyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -160,7 +159,7 @@ class ImageMetadataCopyTests(unittest.TestCase):
         operations.metadata_copy(source, target)
         self.assertEqual(metadata.image_geometry(target), before)
 
-    @requires_tools("sips", platform="darwin")
+    @macos_only
     def test_copy_keeps_heic_container_rotation(self) -> None:
         source = self.make_image("source.jpg", "64x48")
         base = self.make_image("base.png", "32x24")

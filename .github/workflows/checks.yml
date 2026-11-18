@@ -42,17 +42,8 @@ jobs:
 
       - name: Check media
         env:
-          MEDIA_REQUIRE_TOOLS: "1"
           PYTHONWARNINGS: error
-        run: |
-          command -v ffmpeg
-          command -v ffprobe
-          command -v qt-faststart
-          command -v ruff
-          command -v exiftool
-          command -v mp4extract
-          command -v mp4edit
-          make check
+        run: make check
 
       - name: Check installed command
         run: |

@@ -6,17 +6,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import requires_tools
-
 import media.metadata as METADATA
 import media.operations as OPERATIONS
 import media.short as SHORT
 import media.video as VIDEO
 
 
-@requires_tools("ffmpeg", "ffprobe")
 class MetadataIntegrationTests(unittest.TestCase):
-    @requires_tools("exiftool")
     def test_archive_validation_detects_gps_removed_from_a_synthetic_image(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             image = Path(temporary) / "IMG_20260509_215218.jpg"
@@ -61,7 +57,6 @@ class MetadataIntegrationTests(unittest.TestCase):
             self.assertEqual(image.read_bytes(), before)
             self.assertEqual(list(image.parent.iterdir()), [image])
 
-    @requires_tools("exiftool")
     def test_image_edit_and_metadata_copy_restore_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.jpg"
@@ -127,7 +122,6 @@ class MetadataIntegrationTests(unittest.TestCase):
                 METADATA.camera_values(metadata), METADATA.camera_values(METADATA.exif_json(source))
             )
 
-    @requires_tools("exiftool")
     def test_directory_tag_replacement_removes_old_tags_and_is_repeatable(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
@@ -195,7 +189,6 @@ class MetadataIntegrationTests(unittest.TestCase):
                 self.assertEqual(METADATA.current_tags(METADATA.exif_json(path)), [])
             self.assertEqual(set(directory.iterdir()), set(files))
 
-    @requires_tools("exiftool")
     def test_video_edit_accepts_an_explicit_capture_time(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             video = Path(temporary) / "source.mp4"
@@ -230,7 +223,6 @@ class MetadataIntegrationTests(unittest.TestCase):
                 )
             )
 
-    @requires_tools("exiftool")
     def test_xmp_only_image_edit_preserves_representations(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             image = Path(temporary) / "source.jpg"
@@ -290,7 +282,6 @@ class MetadataIntegrationTests(unittest.TestCase):
                 )
             )
 
-    @requires_tools("exiftool")
     def test_metadata_copy_removes_target_only_image_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.jpg"
@@ -331,7 +322,6 @@ class MetadataIntegrationTests(unittest.TestCase):
             self.assertEqual(METADATA.camera_values(metadata), {})
             self.assertEqual(METADATA.date_values(metadata, "image"), {})
 
-    @requires_tools("exiftool")
     def test_metadata_copy_replaces_target_only_video_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"

@@ -6,8 +6,6 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import make_symlink
-
 import media.core as CORE
 import media.metadata as METADATA
 import media.operations as operations
@@ -166,7 +164,7 @@ class PathSafetyTests(unittest.TestCase):
         with self.assertRaises(CORE.MediaError):
             operations.validate_output_path(self.source.resolve(), hardlink, True)
         symlink = self.directory / "symlink.mp4"
-        make_symlink(self, symlink, self.source)
+        symlink.symlink_to(self.source)
         with self.assertRaises(CORE.MediaError):
             operations.validate_output_path(self.source.resolve(), symlink, True)
 
@@ -271,7 +269,7 @@ class PathSafetyTests(unittest.TestCase):
         target = self.directory / "target.mp4"
         target.write_bytes(b"target")
         symlink = self.directory / "target-link.mp4"
-        make_symlink(self, symlink, target)
+        symlink.symlink_to(target)
         with self.assertRaisesRegex(CORE.MediaError, "symbolic-link"):
             CORE.require_writable_file(symlink, "Target")
         with self.assertRaisesRegex(CORE.MediaError, "symbolic-link"):

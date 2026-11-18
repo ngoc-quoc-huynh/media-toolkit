@@ -8,8 +8,6 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
-from helpers import requires_tools
-
 from media import cli, core, metadata, operations, video
 
 SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -100,7 +98,6 @@ class PngChunkTests(unittest.TestCase):
             metadata.validate_image_rotation_metadata({"File:Main:MIMEType": "image/apng"})
 
 
-@requires_tools("exiftool")
 class PngPreservationIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
