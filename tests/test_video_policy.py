@@ -212,7 +212,9 @@ class HevcPolicyTests(unittest.TestCase):
                     "streams": [{**stream, "codec_name": "hevc", "field_order": target_order}],
                     "format": {"duration": "2"},
                 }
-                with mock.patch.object(VIDEO, "video_frame_timings", return_value=frames) as decode:
+                with mock.patch.object(
+                    VIDEO_PROBE, "video_frame_timings", return_value=frames
+                ) as decode:
                     errors = VIDEO._compare_video_probe_metadata(
                         Path("source.mp4"),
                         Path("target.mp4"),
@@ -234,7 +236,7 @@ class HevcPolicyTests(unittest.TestCase):
                     decoded = [frames, frames]
                     decoded[invalid_side] = (frames[0], VIDEO_PROBE.FrameTiming(1, 1, interlaced))
                     with (
-                        mock.patch.object(VIDEO, "video_frame_timings", side_effect=decoded),
+                        mock.patch.object(VIDEO_PROBE, "video_frame_timings", side_effect=decoded),
                         self.assertRaisesRegex(CORE.MediaError, "field order"),
                     ):
                         VIDEO._compare_video_probe_metadata(

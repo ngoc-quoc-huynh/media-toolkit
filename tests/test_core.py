@@ -7,7 +7,7 @@ from unittest import mock
 
 import media.core as CORE
 import media.metadata as METADATA
-import media.video as VIDEO
+import media.video_probe as VIDEO_PROBE
 
 
 class RunTimeoutTests(unittest.TestCase):
@@ -39,10 +39,12 @@ class ReadOnlyToolTimeoutTests(unittest.TestCase):
 
     def test_ffprobe_header_probe_uses_read_timeout(self) -> None:
         with (
-            mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
-            mock.patch.object(VIDEO, "run", return_value=self.completed(json.dumps({}))) as run,
+            mock.patch.object(VIDEO_PROBE, "require_tool", return_value="ffprobe"),
+            mock.patch.object(
+                VIDEO_PROBE, "run", return_value=self.completed(json.dumps({}))
+            ) as run,
         ):
-            VIDEO.probe(Path("video.mp4"))
+            VIDEO_PROBE.probe(Path("video.mp4"))
         self.assertEqual(run.call_args.kwargs.get("timeout"), CORE.TOOL_READ_TIMEOUT)
 
     def test_bento4_atom_extraction_uses_read_timeout(self) -> None:

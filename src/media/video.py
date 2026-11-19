@@ -1,19 +1,16 @@
-"""Video probing entry points, verification orchestration, and HEVC support checks.
+"""Video verification orchestration and HEVC support checks.
 
-Parsing, proofs, comparisons, and FFmpeg arguments live in video_probe, video_timing,
-video_compare, metadata_compare, and video_args. Keep functions that call names tests patch
-here (probe, run, require_tool, exif_json, mp4_layout, video_edit_duration,
-video_frame_timings, video_packet_timing, remux_packet_digests) so the patches apply.
+FFprobe calls and parsing, proofs, comparisons, and FFmpeg arguments live in video_probe,
+video_timing, video_compare, metadata_compare, and video_args.
 """
 
-import json
 import math
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .console import frame_progress, stage, status
-from .core import TOOL_READ_TIMEOUT, MediaError, media_kind, require_file, require_tool, run
+from .console import stage, status
+from .core import MediaError, media_kind, require_file
 from .metadata import Overrides, compare_image_rotation, exif_json
 from .metadata_compare import (
     compare_camera_metadata,
@@ -33,23 +30,21 @@ from .video_args import (
 )
 from .video_compare import compare_video_probes
 from .video_probe import (
-    FFPROBE_COMPACT_FORMAT,
     TIMING_ROUNDING_TOLERANCE,
     FrameTiming,
     HevcDurationProof,
     PacketDigest,
-    PacketTimingState,
-    RemuxPacketState,
-    VideoPacketTiming,
-    compact_fields,
     copied_stream_packet_spec,
     frame_count,
     frame_scan_duration,
-    parse_video_frame_timing,
+    hevc_frame_probe,
+    probe,
     progressive_hevc_stream,
-    read_probe_lines,
+    remux_packet_digests,
     stream_indexes,
     stream_timing_tolerance,
+    video_frame_timings,
+    video_packet_timing,
     video_stream,
     video_streams,
 )
@@ -63,137 +58,6 @@ from .video_timing import (
 )
 
 type ProbePair = tuple[dict[str, Any], dict[str, Any]]
-
-
-def probe(path: Path) -> dict[str, Any]:
-    output = run(
-        [
-            require_tool("ffprobe"),
-            "-v",
-            "error",
-            "-show_format",
-            "-show_streams",
-            "-show_chapters",
-            "-show_data_hash",
-            "sha256",
-            "-of",
-            "json",
-            str(path),
-        ],
-        timeout=TOOL_READ_TIMEOUT,
-    ).stdout
-    try:
-        return json.loads(output)
-    except json.JSONDecodeError as error:
-        raise MediaError(f"ffprobe returned invalid JSON for {path}: {error}") from error
-
-
-def video_frame_timings(
-    path: Path,
-    *,
-    label: str = "Scanning video frames",
-    total_frames: int | None = None,
-    duration_seconds: float | None = None,
-) -> tuple[FrameTiming, ...]:
-    timings: list[FrameTiming] = []
-
-    def consume(line: str) -> None:
-        # Empty, deliberately excluded side-data sections leave trailing separators.
-        fields = compact_fields(line.rstrip("\r\n").rstrip("|"))
-        timing = parse_video_frame_timing(fields, len(timings), path)
-        if timings and timing.timestamp <= timings[-1].timestamp:
-            raise MediaError(f"Non-increasing video timestamp at frame {len(timings)}: {path}")
-        timings.append(timing)
-        report_progress(len(timings), timing.timestamp - timings[0].timestamp + timing.duration)
-
-    with frame_progress(label, total_frames, duration_seconds) as report_progress:
-        read_probe_lines(
-            [
-                require_tool("ffprobe"),
-                "-v",
-                "error",
-                "-select_streams",
-                "v:0",
-                "-show_frames",
-                "-show_entries",
-                "frame=best_effort_timestamp_time,duration_time,interlaced_frame:frame_side_data=",
-                "-of",
-                FFPROBE_COMPACT_FORMAT,
-                str(path),
-            ],
-            consume,
-            reject_diagnostics=True,
-        )
-        if not timings:
-            raise MediaError(f"Could not verify video frame timing: {path}")
-    return tuple(timings)
-
-
-def hevc_frame_probe(
-    path: Path, data: dict[str, Any], *, label: str = "Scanning video frames"
-) -> tuple[dict[str, Any], tuple[FrameTiming, ...]]:
-    if len(video_streams(data)) != 1:
-        return data, ()
-    frames = video_frame_timings(
-        path,
-        label=label,
-        total_frames=frame_count(video_streams(data)[0].get("nb_frames")),
-        duration_seconds=frame_scan_duration(data),
-    )
-    return {
-        **data,
-        "streams": [
-            progressive_hevc_stream(stream, frames)
-            if stream.get("codec_type") == "video"
-            else stream
-            for stream in data.get("streams", [])
-        ],
-    }, frames
-
-
-def video_packet_timing(path: Path) -> VideoPacketTiming:
-    state = PacketTimingState()
-    read_probe_lines(
-        [
-            require_tool("ffprobe"),
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-show_packets",
-            "-show_entries",
-            "packet=pts_time,dts_time,duration_time",
-            "-of",
-            FFPROBE_COMPACT_FORMAT,
-            str(path),
-        ],
-        state.consume,
-    )
-    return state.result(path)
-
-
-def remux_packet_digests(
-    path: Path, indexes: Sequence[int], *, stream_specifier: str | None = None
-) -> tuple[PacketDigest, ...]:
-    if stream_specifier is None and len(indexes) == 1:
-        stream_specifier = str(indexes[0])
-    command = [
-        require_tool("ffprobe"),
-        "-v",
-        "error",
-        "-show_packets",
-        "-show_entries",
-        "packet=stream_index,pts,dts,duration,flags,data_hash:packet_side_data",
-        "-show_data_hash",
-        "sha256",
-        "-of",
-        FFPROBE_COMPACT_FORMAT,
-        *(["-select_streams", stream_specifier] if stream_specifier is not None else []),
-        str(path),
-    ]
-    state = RemuxPacketState.create(indexes)
-    read_probe_lines(command, state.consume)
-    return state.result(path)
 
 
 def _compare_hevc_timing_metadata(

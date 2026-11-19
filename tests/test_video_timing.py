@@ -288,7 +288,9 @@ class VideoTimingTests(unittest.TestCase):
                     mock.patch.object(VIDEO, "exif_json", return_value={}),
                     mock.patch.object(METADATA, "exif_json", return_value={}),
                     mock.patch.object(VIDEO, "probe", side_effect=[source_probe, target_probe]),
-                    mock.patch.object(VIDEO, "video_frame_timings", side_effect=[frames, frames]),
+                    mock.patch.object(
+                        VIDEO_PROBE, "video_frame_timings", side_effect=[frames, frames]
+                    ),
                     mock.patch.object(VIDEO, "mp4_layout", return_value=mock.Mock(faststart=True)),
                     mock.patch.object(
                         VIDEO,
@@ -365,7 +367,7 @@ class VideoTimingTests(unittest.TestCase):
                 mock.patch.object(METADATA, "exif_json", return_value={}),
                 mock.patch.object(VIDEO, "probe", side_effect=[source_probe, target_probe]),
                 mock.patch.object(
-                    VIDEO,
+                    VIDEO_PROBE,
                     "video_frame_timings",
                     side_effect=[source_frames, target_frames],
                 ),
@@ -396,7 +398,7 @@ class VideoTimingTests(unittest.TestCase):
         )
         process.wait.return_value = 0
         with (
-            mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
+            mock.patch.object(VIDEO_PROBE, "require_tool", return_value="ffprobe"),
             mock.patch.object(subprocess, "Popen", return_value=process),
         ):
             digests = VIDEO.remux_packet_digests(Path("source.mp4"), (1,))
@@ -411,7 +413,7 @@ class VideoTimingTests(unittest.TestCase):
         )
         process.wait.return_value = 0
         with (
-            mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
+            mock.patch.object(VIDEO_PROBE, "require_tool", return_value="ffprobe"),
             mock.patch.object(subprocess, "Popen", return_value=process),
         ):
             self.assertEqual(
@@ -423,7 +425,7 @@ class VideoTimingTests(unittest.TestCase):
         malformed.stdout = io.StringIO("pts_time=0.0|dts_time=N/A|duration_time=0.04\n")
         malformed.wait.return_value = 0
         with (
-            mock.patch.object(VIDEO, "require_tool", return_value="ffprobe"),
+            mock.patch.object(VIDEO_PROBE, "require_tool", return_value="ffprobe"),
             mock.patch.object(subprocess, "Popen", return_value=malformed),
             self.assertRaisesRegex(CORE.MediaError, "malformed packet timing"),
         ):

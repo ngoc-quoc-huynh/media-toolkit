@@ -1,6 +1,7 @@
-"""FFprobe output parsing and probe-field readers."""
+"""FFprobe calls, output parsing, and probe-field readers."""
 
 import hashlib
+import json
 import math
 import re
 import shlex
@@ -12,7 +13,8 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
-from .core import MediaError
+from .console import frame_progress
+from .core import TOOL_READ_TIMEOUT, MediaError, require_tool, run
 from .mp4 import stream_rotation
 
 TIMING_ROUNDING_TOLERANCE = 0.002
@@ -390,3 +392,134 @@ def chapter_time(chapter: dict[str, Any], field: str) -> float | None:
     if value is None or time_base is None:
         return None
     return value * time_base
+
+
+def probe(path: Path) -> dict[str, Any]:
+    output = run(
+        [
+            require_tool("ffprobe"),
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-show_chapters",
+            "-show_data_hash",
+            "sha256",
+            "-of",
+            "json",
+            str(path),
+        ],
+        timeout=TOOL_READ_TIMEOUT,
+    ).stdout
+    try:
+        return json.loads(output)
+    except json.JSONDecodeError as error:
+        raise MediaError(f"ffprobe returned invalid JSON for {path}: {error}") from error
+
+
+def video_frame_timings(
+    path: Path,
+    *,
+    label: str = "Scanning video frames",
+    total_frames: int | None = None,
+    duration_seconds: float | None = None,
+) -> tuple[FrameTiming, ...]:
+    timings: list[FrameTiming] = []
+
+    def consume(line: str) -> None:
+        # Empty, deliberately excluded side-data sections leave trailing separators.
+        fields = compact_fields(line.rstrip("\r\n").rstrip("|"))
+        timing = parse_video_frame_timing(fields, len(timings), path)
+        if timings and timing.timestamp <= timings[-1].timestamp:
+            raise MediaError(f"Non-increasing video timestamp at frame {len(timings)}: {path}")
+        timings.append(timing)
+        report_progress(len(timings), timing.timestamp - timings[0].timestamp + timing.duration)
+
+    with frame_progress(label, total_frames, duration_seconds) as report_progress:
+        read_probe_lines(
+            [
+                require_tool("ffprobe"),
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_frames",
+                "-show_entries",
+                "frame=best_effort_timestamp_time,duration_time,interlaced_frame:frame_side_data=",
+                "-of",
+                FFPROBE_COMPACT_FORMAT,
+                str(path),
+            ],
+            consume,
+            reject_diagnostics=True,
+        )
+        if not timings:
+            raise MediaError(f"Could not verify video frame timing: {path}")
+    return tuple(timings)
+
+
+def hevc_frame_probe(
+    path: Path, data: dict[str, Any], *, label: str = "Scanning video frames"
+) -> tuple[dict[str, Any], tuple[FrameTiming, ...]]:
+    if len(video_streams(data)) != 1:
+        return data, ()
+    frames = video_frame_timings(
+        path,
+        label=label,
+        total_frames=frame_count(video_streams(data)[0].get("nb_frames")),
+        duration_seconds=frame_scan_duration(data),
+    )
+    return {
+        **data,
+        "streams": [
+            progressive_hevc_stream(stream, frames)
+            if stream.get("codec_type") == "video"
+            else stream
+            for stream in data.get("streams", [])
+        ],
+    }, frames
+
+
+def video_packet_timing(path: Path) -> VideoPacketTiming:
+    state = PacketTimingState()
+    read_probe_lines(
+        [
+            require_tool("ffprobe"),
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_packets",
+            "-show_entries",
+            "packet=pts_time,dts_time,duration_time",
+            "-of",
+            FFPROBE_COMPACT_FORMAT,
+            str(path),
+        ],
+        state.consume,
+    )
+    return state.result(path)
+
+
+def remux_packet_digests(
+    path: Path, indexes: Sequence[int], *, stream_specifier: str | None = None
+) -> tuple[PacketDigest, ...]:
+    if stream_specifier is None and len(indexes) == 1:
+        stream_specifier = str(indexes[0])
+    command = [
+        require_tool("ffprobe"),
+        "-v",
+        "error",
+        "-show_packets",
+        "-show_entries",
+        "packet=stream_index,pts,dts,duration,flags,data_hash:packet_side_data",
+        "-show_data_hash",
+        "sha256",
+        "-of",
+        FFPROBE_COMPACT_FORMAT,
+        *(["-select_streams", stream_specifier] if stream_specifier is not None else []),
+        str(path),
+    ]
+    state = RemuxPacketState.create(indexes)
+    read_probe_lines(command, state.consume)
+    return state.result(path)

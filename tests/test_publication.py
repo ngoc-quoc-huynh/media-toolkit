@@ -247,7 +247,11 @@ class PathSafetyTests(unittest.TestCase):
                     ),
                     mock.patch.object(operations, "probe", return_value=source_probe),
                     mock.patch.object(operations, "ffmpeg_run") as encode,
+                    # Preflight scans through video, verification through video_probe.
                     mock.patch.object(VIDEO, "video_frame_timings", return_value=invalid_frames),
+                    mock.patch.object(
+                        VIDEO_PROBE, "video_frame_timings", return_value=invalid_frames
+                    ),
                     contextlib.ExitStack() as stack,
                 ):
                     if failure_stage == "verification":
