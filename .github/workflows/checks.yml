@@ -38,7 +38,7 @@ jobs:
         uses: jdx/mise-action@f5be966e4a917d54244728e6a5fdcd1d93a35e6c # v5
         with:
           # renovate: mise
-          version: "2026.11.10"
+          version: "2026.11.12"
           install_args: "python uv ffmpeg ruff http:qt-faststart http:exiftool http:bento4 pipx:mypy"
           cache: true
 
