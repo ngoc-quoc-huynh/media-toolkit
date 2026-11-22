@@ -36,15 +36,17 @@ from .metadata import (
     copy_metadata_with_exiftool,
     exif_json,
     gps_validation_errors,
-    restore_xiaomi_atoms,
+    restore_camera_atoms,
     validate_overrides,
     verify_final_atoms,
 )
 from .mp4 import (
     Mp4Layout,
+    detects_camera_atoms,
     detects_xiaomi,
     mp4_layout,
     restore_audio_edit_lists,
+    restore_track_headers,
     set_display_rotation_matrix,
     stream_rotation,
     validate_display_matrix,
@@ -60,7 +62,15 @@ from .video_args import (
     preservation_timing_arguments,
     remux_arguments,
 )
-from .video_probe import effective_dimensions, numeric_time, probe, video_stream, video_streams
+from .video_probe import (
+    codecless_data_streams,
+    effective_dimensions,
+    numeric_time,
+    probe,
+    track_number_map,
+    video_stream,
+    video_streams,
+)
 
 WEBP_EXTENSION = ".webp"
 WEBP_MIME_TYPE = "image/webp"
@@ -422,16 +432,23 @@ def ffmpeg_transform(
     overrides: Overrides,
     max_long_edge: int | None,
     rotation: int | None,
-    xiaomi: bool,
+    camera_atoms: bool,
 ) -> tuple[int, int] | None:
-    if xiaomi:
+    if camera_atoms:
         require_tool("mp4extract")
         require_tool("mp4edit")
     duration_seconds: float | None = None
     expected_dimensions: tuple[int, int] | None = None
     source_probe = probe(source)
+    dropped = codecless_data_streams(source_probe)
+    if dropped:
+        tracks = ", ".join(
+            f"#{item['index']} {item.get('codec_tag_string', 'unknown')}" for item in dropped
+        )
+        status(f"Dropping data tracks FFmpeg cannot copy: {tracks}", "warning", stderr=True)
+    dropped_indexes = tuple(int(item["index"]) for item in dropped)
     if mode == "remux":
-        arguments = remux_arguments(source, temporary, rotation)
+        arguments = remux_arguments(source, temporary, rotation, dropped_indexes)
     elif mode == "hevc":
         duration_seconds = numeric_time(source_probe.get("format", {}).get("duration"))
         if max_long_edge is not None and max_long_edge < 2:
@@ -445,6 +462,7 @@ def ffmpeg_transform(
             temporary,
             max_long_edge,
             source_stream=source_stream,
+            dropped_indexes=dropped_indexes,
         )
     else:
         raise MediaError(f"Unknown transform mode: {mode}")
@@ -456,10 +474,10 @@ def ffmpeg_transform(
         show_eta=mode == "hevc",
     )
     restore_audio_edit_lists(source, temporary)
-    probe(temporary)
+    restore_track_headers(source, temporary, track_number_map(source_probe, probe(temporary)))
     stage("Preserving metadata...")
     copy_metadata_with_exiftool(source, temporary)
-    baseline = restore_xiaomi_atoms(source, temporary) if xiaomi else None
+    baseline = restore_camera_atoms(source, temporary) if camera_atoms else None
     apply_overrides(temporary, overrides, direct_edit=False)
     if baseline is not None:
         verify_final_atoms(source, temporary, baseline, overrides)
@@ -505,7 +523,7 @@ def prepare_transform(
             and source.suffix.lower() == output.suffix.lower()
         ):
             raise AlreadyFaststartError("Source is already faststart; no changes requested.")
-        xiaomi = bool(layout and detects_xiaomi(source, layout))
+        camera_atoms = bool(layout and detects_camera_atoms(source, layout))
         copied = copy_transform_without_ffmpeg(
             source,
             output,
@@ -525,7 +543,7 @@ def prepare_transform(
                 overrides=overrides,
                 max_long_edge=max_long_edge,
                 rotation=rotation,
-                xiaomi=xiaomi,
+                camera_atoms=camera_atoms,
             )
         )
         verify_files(
@@ -820,8 +838,8 @@ def metadata_copy(source_value: str | Path, target_value: str | Path) -> None:
         shutil.copy2(target, temporary)
         copy_metadata_with_exiftool(source, temporary)
         baseline = None
-        if source.suffix.lower() in VIDEO_EXTENSIONS and detects_xiaomi(source):
-            baseline = restore_xiaomi_atoms(source, temporary)
+        if source.suffix.lower() in VIDEO_EXTENSIONS and detects_camera_atoms(source):
+            baseline = restore_camera_atoms(source, temporary)
         if baseline:
             verify_final_atoms(source, temporary, baseline, Overrides())
         verify_files(source, temporary, mode="copy")

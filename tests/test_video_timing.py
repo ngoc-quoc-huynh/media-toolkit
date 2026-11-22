@@ -292,6 +292,7 @@ class VideoTimingTests(unittest.TestCase):
                         VIDEO_PROBE, "video_frame_timings", side_effect=[frames, frames]
                     ),
                     mock.patch.object(VIDEO, "mp4_layout", return_value=mock.Mock(faststart=True)),
+                    mock.patch.object(VIDEO, "compare_track_headers", return_value=[]),
                     mock.patch.object(
                         VIDEO,
                         "remux_packet_digests",
@@ -375,6 +376,7 @@ class VideoTimingTests(unittest.TestCase):
                     VIDEO, "video_packet_timing", side_effect=packet_timings
                 ) as packet_timing,
                 mock.patch.object(VIDEO, "mp4_layout", return_value=mock.Mock(faststart=True)),
+                mock.patch.object(VIDEO, "compare_track_headers", return_value=[]),
             ):
                 self.assertEqual(
                     VIDEO.compare_metadata(

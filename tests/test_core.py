@@ -53,7 +53,7 @@ class ReadOnlyToolTimeoutTests(unittest.TestCase):
             mock.patch.object(METADATA, "run") as run,
             mock.patch.object(METADATA, "file_hash", return_value="hash"),
         ):
-            METADATA.extract_xiaomi_atoms("mp4extract", Path("in.mp4"), [(0, box)], Path("work"))
+            METADATA.extract_camera_atoms("mp4extract", Path("in.mp4"), [(0, box)], Path("work"))
         self.assertEqual(run.call_args.kwargs.get("timeout"), CORE.TOOL_READ_TIMEOUT)
 
     def test_bento4_restored_atom_extraction_uses_read_timeout(self) -> None:
@@ -64,7 +64,7 @@ class ReadOnlyToolTimeoutTests(unittest.TestCase):
             mock.patch.object(METADATA.filecmp, "cmp", return_value=True),
             mock.patch.object(METADATA, "file_hash", return_value="hash"),
         ):
-            METADATA.verify_restored_xiaomi_atoms(
+            METADATA.verify_restored_camera_atoms(
                 "mp4extract",
                 Path("out.mp4"),
                 {"udta": Path("source.udta")},

@@ -19,6 +19,7 @@ import media.operations as OPERATIONS
 import media.video as VIDEO
 import media.video_args as VIDEO_ARGS
 import media.video_probe as VIDEO_PROBE
+from media.core import MediaError
 
 
 class VideoIntegrationTests(unittest.TestCase):
@@ -114,6 +115,96 @@ class VideoIntegrationTests(unittest.TestCase):
                     )
                     self.assertEqual(VIDEO.remux_packet_digests(target, (1,)), packets)
                     self.assertEqual(source.read_bytes(), original)
+
+    def test_gopro_conversions_drop_codecless_tracks_and_restore_camera_atoms(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / "base.mov"
+            source = Path(directory) / "source.mov"
+            atom = Path(directory) / "gopro.udta"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=10:duration=0.5",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:sample_rate=48000:duration=0.5",
+                    "-vf",
+                    "setparams=range=tv:colorspace=bt709:color_trc=bt709:color_primaries=bt709",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    "-timecode",
+                    "01:02:03:04",
+                    str(base),
+                ],
+                check=True,
+            )
+            atom.write_bytes(box(b"udta", box(b"FIRM", b"HD8.01") + box(b"GPMF", b"DEVC")))
+            edit_arguments = ["mp4edit"]
+            if MP4.direct_boxes(MP4.mp4_layout(base), "udta"):
+                edit_arguments.extend(["--remove", "moov/udta"])
+            edit_arguments.extend(["--insert", f"moov:{atom}", str(base), str(source)])
+            subprocess.run(edit_arguments, check=True)
+            self.assertTrue(MP4.detects_gopro(source))
+            # GoPro-like track headers: quieter audio and undetermined languages.
+            with source.open("r+b") as stream:
+                for number, track in enumerate(MP4.direct_boxes(MP4.mp4_layout(source), "trak")):
+                    volume, language = MP4._track_header_offsets(source, track)
+                    stream.seek(language)
+                    stream.write(b"\0\0")
+                    if number == 1:
+                        stream.seek(volume)
+                        stream.write((0x0064).to_bytes(2, "big"))
+            source_headers = MP4.track_header_values(source)
+            self.assertEqual(source_headers[1], (0x0064, 0))
+            source_udta = MP4.direct_boxes(MP4.mp4_layout(source), "udta")[0]
+            source_streams = VIDEO.probe(source)["streams"]
+            self.assertEqual(
+                [stream.get("codec_name") for stream in source_streams], ["h264", "aac", None]
+            )
+            timecode = source_streams[0]["tags"]["timecode"]
+            pad_mp4(source)
+            original = source.read_bytes()
+            for mode in ("hevc", "remux"):
+                with self.subTest(mode=mode), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    target = Path(directory) / f"{mode}.mp4"
+                    OPERATIONS.transform(
+                        source, target, mode=mode, overrides=METADATA.Overrides(), force=False
+                    )
+                    streams = VIDEO.probe(target)["streams"]
+                    self.assertEqual(streams[0]["tags"]["timecode"], timecode)
+                    self.assertEqual(
+                        [stream.get("codec_name") for stream in streams[:2]],
+                        ["hevc" if mode == "hevc" else "h264", "aac"],
+                    )
+                    self.assertIn(
+                        "Dropping data tracks FFmpeg cannot copy: #2 tmcd", stderr.getvalue()
+                    )
+                    self.assertEqual(MP4.track_header_values(target), source_headers)
+                    target_udta = MP4.direct_boxes(MP4.mp4_layout(target), "udta")[0]
+                    self.assertEqual(
+                        MP4.box_hash(target, target_udta), MP4.box_hash(source, source_udta)
+                    )
+                    self.assertEqual(source.read_bytes(), original)
+                    # FFmpeg's default audio volume must fail verification, not pass silently.
+                    target_audio = MP4.direct_boxes(MP4.mp4_layout(target), "trak")[1]
+                    with target.open("r+b") as stream:
+                        stream.seek(MP4._track_header_offsets(target, target_audio)[0])
+                        stream.write((0x0100).to_bytes(2, "big"))
+                    with self.assertRaisesRegex(
+                        MediaError, r"Track 2 volume differs: 0x0064 -> 0x0100"
+                    ):
+                        VIDEO.verify_files(source, target, mode=mode)
 
     def test_directory_transforms_preserve_synthetic_videos_and_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

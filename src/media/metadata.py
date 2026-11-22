@@ -846,7 +846,7 @@ def file_hash(path: Path) -> str:
     return digest.hexdigest()
 
 
-def restorable_xiaomi_atoms(
+def restorable_camera_atoms(
     source_layout: Mp4Layout, target_layout: Mp4Layout
 ) -> list[tuple[int, Box]]:
     atoms: list[tuple[int, Box]] = []
@@ -859,11 +859,11 @@ def restorable_xiaomi_atoms(
             position = source_layout.moov_children.index(source_matches[0])
             atoms.append((position, source_matches[0]))
     if not atoms:
-        raise MediaError("Xiaomi metadata was detected without a restorable moov atom.")
+        raise MediaError("Camera metadata was detected without a restorable moov atom.")
     return atoms
 
 
-def extract_xiaomi_atoms(
+def extract_camera_atoms(
     mp4extract: str,
     source: Path,
     atoms: list[tuple[int, Box]],
@@ -881,7 +881,7 @@ def extract_xiaomi_atoms(
     return atom_files, hashes
 
 
-def xiaomi_edit_commands(
+def camera_edit_commands(
     target_layout: Mp4Layout,
     atoms: list[tuple[int, Box]],
     atom_files: dict[str, Path],
@@ -899,7 +899,7 @@ def xiaomi_edit_commands(
     return commands
 
 
-def verify_restored_xiaomi_atoms(
+def verify_restored_camera_atoms(
     mp4extract: str,
     edited: Path,
     atom_files: dict[str, Path],
@@ -919,20 +919,20 @@ def verify_restored_xiaomi_atoms(
             raise MediaError(f"Restored moov/{kind} hash differs from the source.")
 
 
-def restore_xiaomi_atoms(source: Path, target: Path) -> AtomBaseline:
+def restore_camera_atoms(source: Path, target: Path) -> AtomBaseline:
     mp4extract, mp4edit = require_tool("mp4extract"), require_tool("mp4edit")
     source_layout, target_layout = mp4_layout(source), mp4_layout(target)
-    atoms = restorable_xiaomi_atoms(source_layout, target_layout)
+    atoms = restorable_camera_atoms(source_layout, target_layout)
     metadata = exif_json(source)
     with tempfile.TemporaryDirectory(prefix="media-atoms-", dir=target.parent) as temporary:
         work = Path(temporary)
-        atom_files, hashes = extract_xiaomi_atoms(mp4extract, source, atoms, work)
-        commands = xiaomi_edit_commands(target_layout, atoms, atom_files)
+        atom_files, hashes = extract_camera_atoms(mp4extract, source, atoms, work)
+        commands = camera_edit_commands(target_layout, atoms, atom_files)
         edited = work / f"edited{target.suffix}"
         run([mp4edit, *commands, str(target.resolve()), str(edited.resolve())], cwd=work)
         if not edited.is_file() or not edited.stat().st_size:
             raise MediaError("Bento4 did not create a restored output.")
-        verify_restored_xiaomi_atoms(mp4extract, edited, atom_files, hashes, work)
+        verify_restored_camera_atoms(mp4extract, edited, atom_files, hashes, work)
         os.replace(edited, target)
 
     return AtomBaseline(hashes, gps_groups(metadata), "Keys:CreationDate" in metadata)

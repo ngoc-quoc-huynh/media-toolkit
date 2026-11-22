@@ -82,14 +82,14 @@ class XiaomiTemporaryTests(unittest.TestCase):
             with (
                 mock.patch.object(metadata, "require_tool", side_effect=lambda name: name),
                 mock.patch.object(metadata, "mp4_layout"),
-                mock.patch.object(metadata, "restorable_xiaomi_atoms", return_value=[]),
+                mock.patch.object(metadata, "restorable_camera_atoms", return_value=[]),
                 mock.patch.object(metadata, "exif_json", return_value={}),
-                mock.patch.object(metadata, "extract_xiaomi_atoms", return_value=({}, {})),
-                mock.patch.object(metadata, "xiaomi_edit_commands", return_value=[]),
+                mock.patch.object(metadata, "extract_camera_atoms", return_value=({}, {})),
+                mock.patch.object(metadata, "camera_edit_commands", return_value=[]),
                 mock.patch.object(metadata, "run", side_effect=edit),
-                mock.patch.object(metadata, "verify_restored_xiaomi_atoms"),
+                mock.patch.object(metadata, "verify_restored_camera_atoms"),
             ):
-                metadata.restore_xiaomi_atoms(source, target)
+                metadata.restore_camera_atoms(source, target)
             self.assertEqual(target.read_bytes(), b"restored")
             self.assertEqual(list(target.parent.iterdir()), [target])
 

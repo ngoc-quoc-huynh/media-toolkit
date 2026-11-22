@@ -386,6 +386,7 @@ class VideoProbeTests(unittest.TestCase):
                     return_value=(video_probe.FrameTiming(0, 1, False),),
                 ),
                 mock.patch.object(video, "mp4_layout", return_value=mock.Mock(faststart=True)),
+                mock.patch.object(video, "compare_track_headers", return_value=[]),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
                 video.verify_files(source, target)

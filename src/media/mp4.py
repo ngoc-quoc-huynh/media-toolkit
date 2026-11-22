@@ -5,7 +5,7 @@ import math
 import os
 import re
 import struct
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -289,6 +289,84 @@ def restore_audio_edit_lists(source: Path, target: Path) -> None:
         os.fsync(stream.fileno())
 
 
+def _track_header_offsets(path: Path, track: Box) -> tuple[int, int]:
+    """Offsets of the 2-byte tkhd volume and mdhd language fields of one track."""
+    children = read_boxes(path, track.payload_offset, track.end)
+    tkhd = _one_box(path, children, "tkhd")
+    media = _one_box(path, children, "mdia")
+    mdhd = _one_box(path, read_boxes(path, media.payload_offset, media.end), "mdhd")
+    with path.open("rb") as stream:
+        stream.seek(mdhd.payload_offset)
+        version = stream.read(1)
+    if version not in (b"\0", b"\1"):
+        raise MediaError(f"Unsupported mdhd version: {path}")
+    language = mdhd.payload_offset + (32 if version == b"\1" else 20)
+    if language + 2 > mdhd.end:
+        raise MediaError(f"Truncated mdhd header: {path}")
+    # tkhd volume (2 bytes) and reserved (2 bytes) precede the display matrix.
+    return tkhd_matrix_offset(path, tkhd) - 4, language
+
+
+def track_header_values(path: Path) -> tuple[tuple[int, int], ...]:
+    """Per-track (tkhd volume, packed mdhd language) in track order."""
+    values: list[tuple[int, int]] = []
+    with path.open("rb") as stream:
+        for track in direct_boxes(mp4_layout(path), "trak"):
+            fields = []
+            for offset in _track_header_offsets(path, track):
+                stream.seek(offset)
+                fields.append(int.from_bytes(stream.read(2), "big"))
+            values.append((fields[0], fields[1]))
+    return tuple(values)
+
+
+def _track_pairs(
+    source: Path, target: Path, track_map: Mapping[int, int] | None
+) -> list[tuple[int, int]]:
+    """1-based (source, target) track pairs; identity unless tracks were dropped."""
+    source_count = len(direct_boxes(mp4_layout(source), "trak"))
+    target_count = len(direct_boxes(mp4_layout(target), "trak"))
+    if track_map is None:
+        if source_count != target_count:
+            raise MediaError("Cannot match track headers: track count differs.")
+        return [(number, number) for number in range(1, source_count + 1)]
+    if any(not 1 <= s <= source_count or not 1 <= t <= target_count for s, t in track_map.items()):
+        raise MediaError("Cannot match track headers: track map is out of range.")
+    return sorted(track_map.items())
+
+
+def compare_track_headers(
+    source: Path, target: Path, track_map: Mapping[int, int] | None = None
+) -> list[str]:
+    source_values, target_values = track_header_values(source), track_header_values(target)
+    errors: list[str] = []
+    for source_number, target_number in _track_pairs(source, target, track_map):
+        expected, actual = source_values[source_number - 1], target_values[target_number - 1]
+        for name, before, after in zip(("volume", "language"), expected, actual, strict=True):
+            if before != after:
+                errors.append(
+                    f"Track {source_number} {name} differs: 0x{before:04x} -> 0x{after:04x}"
+                )
+    return errors
+
+
+def restore_track_headers(
+    source: Path, target: Path, track_map: Mapping[int, int] | None = None
+) -> None:
+    """Copy tkhd volume and mdhd language, which FFmpeg rewrites, in place (same size)."""
+    source_values = track_header_values(source)
+    target_tracks = direct_boxes(mp4_layout(target), "trak")
+    pairs = _track_pairs(source, target, track_map)
+    with target.open("r+b") as stream:
+        for source_number, target_number in pairs:
+            offsets = _track_header_offsets(target, target_tracks[target_number - 1])
+            for offset, value in zip(offsets, source_values[source_number - 1], strict=True):
+                stream.seek(offset)
+                stream.write(value.to_bytes(2, "big"))
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def box_hash(path: Path, box: Box) -> str:
     digest = hashlib.sha256()
     remaining = box.size
@@ -330,6 +408,20 @@ def detects_xiaomi(path: Path, layout: Mp4Layout | None = None) -> bool:
         for kind in ("udta", "meta")
         for box in direct_boxes(current, kind)
     )
+
+
+def detects_gopro(path: Path, layout: Mp4Layout | None = None) -> bool:
+    """GoPro keeps camera model, serials, and settings in a GPMF box inside moov/udta."""
+    if path.suffix.lower() not in VIDEO_EXTENSIONS:
+        return False
+    current = layout or mp4_layout(path)
+    return any(box_contains_any(path, box, (b"GPMF",)) for box in direct_boxes(current, "udta"))
+
+
+def detects_camera_atoms(path: Path, layout: Mp4Layout | None = None) -> bool:
+    """Camera metadata FFmpeg drops; restored byte-for-byte from moov/udta and moov/meta."""
+    current = layout or (mp4_layout(path) if path.suffix.lower() in VIDEO_EXTENSIONS else None)
+    return current is not None and (detects_xiaomi(path, current) or detects_gopro(path, current))
 
 
 def stream_rotation(stream: dict[str, Any]) -> float:

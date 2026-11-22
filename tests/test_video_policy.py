@@ -250,6 +250,15 @@ class HevcPolicyTests(unittest.TestCase):
                             None,
                         )
 
+    def test_transform_arguments_exclude_only_dropped_streams(self) -> None:
+        excluded = ["-map", "0", "-map", "-0:2", "-map", "-0:4", "-map_metadata"]
+        for arguments in (
+            VIDEO_ARGS.remux_arguments(Path("in.mp4"), Path("out.mp4"), dropped_indexes=(2, 4)),
+            VIDEO_ARGS.hevc_arguments(Path("in.mp4"), Path("out.mp4"), dropped_indexes=(2, 4)),
+        ):
+            start = arguments.index("-map")
+            self.assertEqual(arguments[start : start + len(excluded)], excluded)
+
     def test_fixed_hevc_arguments_and_expected_dimensions(self) -> None:
         self.assertEqual(
             VIDEO_ARGS.remux_arguments(Path("input.mp4"), Path("output.mp4"), -90),

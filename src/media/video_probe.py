@@ -315,6 +315,49 @@ def copied_stream_packet_spec(
     )
 
 
+def is_codecless_data_stream(stream: dict[str, Any]) -> bool:
+    """FFmpeg reads these data tracks (e.g. tmcd, GoPro fdsc) but cannot write them to MP4."""
+    return stream.get("codec_type") == "data" and not stream.get("codec_name")
+
+
+def codecless_data_streams(data: dict[str, Any]) -> tuple[dict[str, Any], ...]:
+    return tuple(item for item in data.get("streams", []) if is_codecless_data_stream(item))
+
+
+def without_codecless_data_streams(data: dict[str, Any]) -> dict[str, Any]:
+    streams = [item for item in data.get("streams", []) if not is_codecless_data_stream(item)]
+    return {**data, "streams": streams}
+
+
+def track_number_map(source: dict[str, Any], target: dict[str, Any]) -> dict[int, int] | None:
+    """Map 1-based source track numbers to output tracks after codecless tracks were dropped.
+
+    Copied streams keep their relative order. A codecless output track (FFmpeg's rebuilt tmcd)
+    pairs with an unused source track of the same tag; dropped source tracks are omitted.
+    """
+    source_streams = list(source.get("streams", []))
+    if not codecless_data_streams(source):
+        return None
+    numbered = list(enumerate(source_streams, 1))
+    kept = iter(n for n, item in numbered if not is_codecless_data_stream(item))
+    unused = [n for n, item in numbered if is_codecless_data_stream(item)]
+    mapping: dict[int, int] = {}
+    for number, item in enumerate(target.get("streams", []), 1):
+        if not is_codecless_data_stream(item):
+            if (source_number := next(kept, None)) is not None:
+                mapping[source_number] = number
+            continue
+        tag = item.get("codec_tag_string")
+        source_number = next(
+            (n for n in unused if source_streams[n - 1].get("codec_tag_string") == tag), None
+        )
+        if source_number is None:
+            raise MediaError(f"Unexpected codecless data track in output: #{number - 1} {tag}")
+        unused.remove(source_number)
+        mapping[source_number] = number
+    return mapping
+
+
 def video_stream(data: dict[str, Any]) -> dict[str, Any] | None:
     return next(iter(video_streams(data)), None)
 

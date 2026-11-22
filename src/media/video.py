@@ -5,7 +5,7 @@ video_timing, video_compare, metadata_compare, and video_args.
 """
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -21,7 +21,13 @@ from .metadata_compare import (
     compare_xiaomi_metadata,
     expected_gps_value,
 )
-from .mp4 import mp4_layout, validate_remux_rotation, validated_stream_rotation, video_edit_duration
+from .mp4 import (
+    compare_track_headers,
+    mp4_layout,
+    validate_remux_rotation,
+    validated_stream_rotation,
+    video_edit_duration,
+)
 from .video_args import (
     HEVC_SOURCE_PIXEL_FORMATS,
     AlreadyHevcError,
@@ -43,10 +49,12 @@ from .video_probe import (
     remux_packet_digests,
     stream_indexes,
     stream_timing_tolerance,
+    track_number_map,
     video_frame_timings,
     video_packet_timing,
     video_stream,
     video_streams,
+    without_codecless_data_streams,
 )
 from .video_timing import (
     compare_hevc_frame_timings,
@@ -273,6 +281,7 @@ def _compare_video_file_metadata(
     require_square_pixels: bool,
     expected_rotation: int | None,
     probes: ProbePair | None = None,
+    track_map: Mapping[int, int] | None = None,
 ) -> list[str]:
     source_probe, target_probe = (probe(source), probe(target)) if probes is None else probes
     if mode not in {"hevc", "remux", "verify"}:
@@ -287,8 +296,10 @@ def _compare_video_file_metadata(
         require_square_pixels,
         expected_rotation,
     )
-    if mode in {"hevc", "remux"} and mp4_layout(target).faststart is not True:
-        errors.append("Output is not faststart")
+    if mode in {"hevc", "remux"}:
+        if mp4_layout(target).faststart is not True:
+            errors.append("Output is not faststart")
+        errors.extend(compare_track_headers(source, target, track_map))
     return errors
 
 
@@ -301,13 +312,16 @@ def compare_metadata(
     require_square_pixels: bool = False,
     expected_rotation: int | None = None,
     probes: ProbePair | None = None,
+    track_map: Mapping[int, int] | None = None,
 ) -> list[str]:
     kind = media_kind(source)
     source_meta, target_meta = exif_json(source), exif_json(target)
     expected_gps = expected_gps_value(source_meta, overrides)
     errors = compare_gps_metadata(source_meta, target_meta, kind, overrides, expected_gps)
     errors.extend(compare_tag_metadata(source_meta, target_meta, overrides))
-    errors.extend(compare_capture_date_metadata(source_meta, target_meta, kind, overrides))
+    errors.extend(
+        compare_capture_date_metadata(source_meta, target_meta, kind, overrides, track_map)
+    )
     errors.extend(compare_camera_metadata(source_meta, target_meta))
     errors.extend(compare_preview_metadata(source_meta, target_meta))
     errors.extend(compare_xiaomi_metadata(source, target, source_meta, target_meta))
@@ -324,6 +338,7 @@ def compare_metadata(
                 require_square_pixels,
                 expected_rotation,
                 probes,
+                track_map,
             )
         )
     return errors
@@ -405,9 +420,17 @@ def verify_files(
     if media_kind(source_path) != media_kind(target_path):
         raise MediaError("Source and output must both be images or both be videos.")
     # Fresh for each verification operation, after all output writes are complete.
-    probes = (
-        (probe(source_path), probe(target_path)) if media_kind(source_path) == "video" else None
-    )
+    # Codecless data tracks cannot pass through FFmpeg; transforms drop them with a warning,
+    # and FFmpeg rebuilds tmcd from the video timecode, which the stream comparison checks.
+    probes: ProbePair | None = None
+    track_map: dict[int, int] | None = None
+    if media_kind(source_path) == "video":
+        source_probe, target_probe = probe(source_path), probe(target_path)
+        track_map = track_number_map(source_probe, target_probe)
+        probes = (
+            without_codecless_data_streams(source_probe),
+            without_codecless_data_streams(target_probe),
+        )
     resolved_mode = _resolve_verify_mode(
         source_path, target_path, mode, expected_dimensions, max_long_edge, probes
     )
@@ -430,6 +453,7 @@ def verify_files(
         require_square_pixels=resolved_mode == "hevc" and max_long_edge is not None,
         expected_rotation=expected_rotation,
         probes=probes,
+        track_map=track_map,
     )
     if errors:
         raise MediaError("Verification failed:\n  - " + "\n  - ".join(errors))

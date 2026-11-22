@@ -1,6 +1,8 @@
 import unittest
 
 import media.core as CORE
+import media.metadata as METADATA
+import media.metadata_compare as METADATA_COMPARE
 import media.mp4 as MP4
 import media.video_compare as VIDEO_COMPARE
 import media.video_probe as VIDEO_PROBE
@@ -40,6 +42,96 @@ class VideoVerificationTests(unittest.TestCase):
         )
         self.assertTrue(any("sample aspect ratio differs" in error for error in errors))
         self.assertTrue(any("field order differs" in error for error in errors))
+
+    def test_verification_requires_video_timecode_to_survive(self) -> None:
+        video = {"codec_type": "video", "codec_name": "h264", "width": 64, "height": 48}
+        source = {
+            "streams": [{**video, "tags": {"timecode": "17:30:20:21"}}],
+            "format": {},
+            "chapters": [],
+        }
+        for tags in ({}, {"timecode": "00:00:00:00"}):
+            with self.subTest(tags=tags):
+                target = {**source, "streams": [{**video, "tags": tags}]}
+                errors = VIDEO_COMPARE.compare_video_probes(source, target, "remux")
+                self.assertTrue(any("timecode differs" in error for error in errors))
+        self.assertFalse(
+            any(
+                "timecode" in error
+                for error in VIDEO_COMPARE.compare_video_probes(source, source, "remux")
+            )
+        )
+
+    def test_codecless_data_streams_are_the_only_streams_left_out(self) -> None:
+        streams = [
+            {"index": 0, "codec_type": "video", "codec_name": "h264"},
+            {"index": 1, "codec_type": "data", "codec_tag_string": "tmcd"},
+            {"index": 2, "codec_type": "data", "codec_name": "bin_data"},
+            {"index": 3, "codec_type": "audio"},
+            {"index": 4, "codec_type": "data", "codec_name": "", "codec_tag_string": "fdsc"},
+        ]
+        data = {"streams": streams, "format": {}}
+        self.assertEqual(
+            [item["index"] for item in VIDEO_PROBE.codecless_data_streams(data)], [1, 4]
+        )
+        filtered = VIDEO_PROBE.without_codecless_data_streams(data)
+        self.assertEqual([item["index"] for item in filtered["streams"]], [0, 2, 3])
+        self.assertEqual(len(data["streams"]), 5)
+
+    def test_track_map_skips_dropped_tracks_and_follows_rebuilt_timecode(self) -> None:
+        def stream(index: int, kind: str, codec: str | None, tag: str) -> dict[str, object]:
+            item: dict[str, object] = {"index": index, "codec_type": kind, "codec_tag_string": tag}
+            return item if codec is None else {**item, "codec_name": codec}
+
+        source = {
+            "streams": [
+                stream(0, "video", "h264", "avc1"),
+                stream(1, "audio", "aac", "mp4a"),
+                stream(2, "data", None, "tmcd"),
+                stream(3, "data", "bin_data", "gpmd"),
+                stream(4, "data", None, "fdsc"),
+            ]
+        }
+        target = {
+            "streams": [
+                stream(0, "video", "hevc", "hvc1"),
+                stream(1, "audio", "aac", "mp4a"),
+                stream(2, "data", "bin_data", "gpmd"),
+                stream(3, "data", None, "tmcd"),
+            ]
+        }
+        self.assertEqual(VIDEO_PROBE.track_number_map(source, target), {1: 1, 2: 2, 4: 3, 3: 4})
+        self.assertIsNone(VIDEO_PROBE.track_number_map(target | {"streams": []}, target))
+        with self.assertRaisesRegex(CORE.MediaError, "Unexpected codecless data track"):
+            VIDEO_PROBE.track_number_map(
+                {"streams": [*source["streams"][:2], source["streams"][4]]}, target
+            )
+
+    def test_capture_dates_follow_track_map(self) -> None:
+        date = "2025:02:08 18:30:20+01:00"
+        source = {
+            "QuickTime:CreateDate": date,
+            "Track1:TrackCreateDate": date,
+            "Track2:TrackCreateDate": "2025:01:01 00:00:00",
+            "Track3:TrackCreateDate": date,
+        }
+        target = {
+            "QuickTime:CreateDate": date,
+            "Track1:TrackCreateDate": "2025:01:01 00:00:00",
+            "Track2:TrackCreateDate": date,
+        }
+        overrides = METADATA.Overrides()
+        self.assertEqual(
+            METADATA_COMPARE.compare_capture_date_metadata(
+                source, target, "video", overrides, track_map={2: 1, 3: 2}
+            ),
+            [],
+        )
+        self.assertTrue(
+            METADATA_COMPARE.compare_capture_date_metadata(
+                source, target, "video", overrides, track_map={1: 1, 2: 2}
+            )
+        )
 
     def test_remux_rotation_verification_allows_only_display_matrix_change(self) -> None:
         source = {

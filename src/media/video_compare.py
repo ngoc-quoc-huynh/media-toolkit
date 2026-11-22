@@ -190,6 +190,12 @@ def _compare_probe_video_stream(
         target_dimensions[0] > target_dimensions[1]
     ):
         errors.append(f"Displayed orientation differs: {source_dimensions} -> {target_dimensions}")
+    source_timecode = (source.get("tags") or {}).get("timecode")
+    target_timecode = (target.get("tags") or {}).get("timecode")
+    if source_timecode != target_timecode:
+        errors.append(
+            f"Video stream {position} timecode differs: {source_timecode} -> {target_timecode}"
+        )
     errors.extend(_compare_video_frame_count(source, target))
     return errors
 

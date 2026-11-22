@@ -1,6 +1,7 @@
 """Fixed HEVC policy and FFmpeg argument builders."""
 
 import math
+from collections.abc import Sequence
 from fractions import Fraction
 from pathlib import Path
 from typing import Any
@@ -171,7 +172,19 @@ def resolution_max_long_edge(resolution: str, max_long_edge: int | None) -> int 
     return HEVC_RESOLUTIONS[resolution]
 
 
-def remux_arguments(source: Path, target: Path, rotation: int | None = None) -> list[str]:
+def stream_map_arguments(dropped_indexes: Sequence[int] = ()) -> list[str]:
+    arguments = ["-map", "0"]
+    for index in dropped_indexes:
+        arguments.extend(["-map", f"-0:{index}"])
+    return arguments
+
+
+def remux_arguments(
+    source: Path,
+    target: Path,
+    rotation: int | None = None,
+    dropped_indexes: Sequence[int] = (),
+) -> list[str]:
     validate_remux_rotation(rotation)
     arguments = ["-y"]
     if rotation is not None:
@@ -180,8 +193,7 @@ def remux_arguments(source: Path, target: Path, rotation: int | None = None) -> 
         [
             "-i",
             str(source),
-            "-map",
-            "0",
+            *stream_map_arguments(dropped_indexes),
             "-map_metadata",
             "0",
             "-map_chapters",
@@ -247,13 +259,13 @@ def hevc_arguments(
     target: Path,
     max_long_edge: int | None = None,
     source_stream: dict[str, Any] | None = None,
+    dropped_indexes: Sequence[int] = (),
 ) -> list[str]:
     arguments = [
         "-y",
         "-i",
         str(source),
-        "-map",
-        "0",
+        *stream_map_arguments(dropped_indexes),
         "-map_metadata",
         "0",
         "-map_chapters",

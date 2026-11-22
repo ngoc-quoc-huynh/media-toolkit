@@ -1,6 +1,8 @@
 """GPS, date, tag, camera, preview, and Xiaomi metadata comparison."""
 
 import math
+import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -138,15 +140,30 @@ def _compare_video_date_metadata(
     return errors
 
 
+def remap_track_keys(values: dict[str, str], track_map: Mapping[int, int]) -> dict[str, str]:
+    """Rename ExifTool TrackN keys to output track numbers; drop tracks absent from the map."""
+    remapped: dict[str, str] = {}
+    for key, value in values.items():
+        match = re.fullmatch(r"Track(\d+):(.+)", key)
+        if match is None:
+            remapped[key] = value
+        elif (target := track_map.get(int(match.group(1)))) is not None:
+            remapped[f"Track{target}:{match.group(2)}"] = value
+    return remapped
+
+
 def compare_capture_date_metadata(
     source_meta: dict[str, Any],
     target_meta: dict[str, Any],
     kind: str,
     overrides: Overrides,
+    track_map: Mapping[int, int] | None = None,
 ) -> list[str]:
     actual_date = capture_date(target_meta, kind)
     if overrides.date is None:
         expected_dates = date_values(source_meta, kind)
+        if track_map is not None:
+            expected_dates = remap_track_keys(expected_dates, track_map)
         actual_dates = date_values(target_meta, kind)
         if actual_dates != expected_dates:
             return [f"Capture dates differ: expected {expected_dates}, got {actual_dates}"]

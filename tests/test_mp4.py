@@ -89,6 +89,38 @@ class BoxTests(unittest.TestCase):
         path = self.write_mp4(box(b"ftyp") + box(b"moov", children) + box(b"mdat"))
         self.assertTrue(MP4.detects_xiaomi(path))
 
+    def test_gopro_detection_in_udta(self) -> None:
+        gopro = box(b"udta", box(b"FIRM", b"HD8.01") + box(b"GPMF", b"DEVC"))
+        path = self.write_mp4(box(b"ftyp") + box(b"moov", box(b"mvhd") + gopro) + box(b"mdat"))
+        self.assertTrue(MP4.detects_gopro(path))
+        self.assertFalse(MP4.detects_xiaomi(path))
+        self.assertTrue(MP4.detects_camera_atoms(path))
+        plain = box(b"udta", box(b"FIRM", b"HD8.01"))
+        path = self.write_mp4(box(b"ftyp") + box(b"moov", box(b"mvhd") + plain) + box(b"mdat"))
+        self.assertFalse(MP4.detects_gopro(path))
+        self.assertFalse(MP4.detects_camera_atoms(path))
+
+    def test_track_headers_restore_volume_and_language_through_track_map(self) -> None:
+        def trak(volume: int, language: int) -> bytes:
+            tkhd = box(b"tkhd", bytes(36) + volume.to_bytes(2, "big") + bytes(46))
+            mdhd = box(b"mdhd", bytes(20) + language.to_bytes(2, "big") + bytes(2))
+            return box(b"trak", tkhd + box(b"mdia", mdhd))
+
+        def mp4(*tracks: bytes) -> Path:
+            return self.write_mp4(box(b"ftyp") + box(b"moov", box(b"mvhd") + b"".join(tracks)))
+
+        source = mp4(trak(0x0064, 0), trak(0, 0), trak(0x0100, 0x55C4))
+        target = mp4(trak(0x0100, 0x15C7), trak(0, 0x15C7))
+        track_map = {1: 1, 3: 2}
+        errors = MP4.compare_track_headers(source, target, track_map)
+        self.assertEqual(len(errors), 4)
+        self.assertIn("Track 1 volume differs: 0x0064 -> 0x0100", errors)
+        MP4.restore_track_headers(source, target, track_map)
+        self.assertEqual(MP4.track_header_values(target), ((0x0064, 0), (0x0100, 0x55C4)))
+        self.assertEqual(MP4.compare_track_headers(source, target, track_map), [])
+        with self.assertRaisesRegex(CORE.MediaError, "track count differs"):
+            MP4.restore_track_headers(source, target)
+
     def test_non_faststart_and_fragmented(self) -> None:
         path = self.write_mp4(box(b"ftyp") + box(b"mdat") + box(b"moov", box(b"mvhd")))
         self.assertFalse(MP4.mp4_layout(path).faststart)

@@ -125,8 +125,10 @@ def build_parser() -> argparse.ArgumentParser:
         "remux",
         description=(
             "Remux videos without re-encoding. Directory batches skip already-faststart videos "
-            "unless metadata or rotation changes are requested. Per-file conversion and verification "
-            "failures are reported and skipped."
+            "unless metadata or rotation changes are requested. "
+            "Data tracks FFmpeg cannot copy (e.g. tmcd, GoPro fdsc) are dropped with a warning; "
+            "the timecode is rebuilt and verified. "
+            "Per-file conversion and verification failures are reported and skipped."
         ),
     )
     item.add_argument(
@@ -154,6 +156,8 @@ def build_parser() -> argparse.ArgumentParser:
             "Convert progressive video to HEVC; missing field order is verified by decoding every frame. "
             "Interactive frame scans show counts, elapsed time, percentage and ETA using frame totals or video duration. "
             "Directory batches skip already-HEVC videos that need no downscaling. "
+            "Data tracks FFmpeg cannot copy (e.g. tmcd, GoPro fdsc) are dropped with a warning; "
+            "the timecode is rebuilt and verified. "
             "Per-file conversion and verification failures are reported and skipped."
         ),
     )

@@ -6,7 +6,8 @@
 - Proceed with clear requests; ask only when unresolved ambiguity affects scope, safety, or product policy.
 - Require approval for dependency additions, breaking changes, destructive actions, commits, pushes, publishing, or deployment.
 - Fail closed unless unrequested metadata, GPS representation, compatible streams, chapters, timing, dimensions,
-  orientation, color signaling, and Xiaomi data are preserved and verified.
+  orientation, color signaling, timecode, track volume/language, and Xiaomi/GoPro data are preserved and verified.
+  The one drop: codecless data tracks FFmpeg cannot write to MP4 (e.g. `tmcd`, GoPro `fdsc`), named in a warning.
 - Prepare media-content changes in sibling temporary files; verify before atomic publication and retain batch rollback.
 - Reject symlink targets, source/output aliases, media-kind mismatches, changed replacement targets, and collisions.
   Require `--force` for existing transform outputs and exclusive publication for new outputs.
@@ -14,7 +15,7 @@
   Re-encode already-HEVC inputs only when a requested resolution limit actually downscales them; never upscale.
   Refuse HDR/Dolby Vision, interlacing, alpha, multiple video streams, malformed rotation, and chroma or bit-depth loss.
   Publish HEVC only if the verified output is smaller than the source.
-- Restore only direct `moov/udta` and `moov/meta` Xiaomi atoms; never replace `moov`.
+- Restore only direct `moov/udta` and `moov/meta` Xiaomi/GoPro camera atoms; never replace `moov`.
   Verify exact restoration except changes required by requested metadata edits.
 - Prefer inline commands. Allow self-cleaning temporary resources for media operations and synthetic tests.
   Ask before other temporary files or directories and remove them afterward.
@@ -23,7 +24,7 @@
 ## Architecture
 
 - Keep runtime Python dependencies empty and install only the `media` command.
-- Use FFmpeg/FFprobe for video probing/transforms, ExifTool for metadata, and Bento4 for Xiaomi atom restoration.
+- Use FFmpeg/FFprobe for video probing/transforms, ExifTool for metadata, and Bento4 for camera atom restoration.
 - Keep FFmpeg transformations video-only; remux by copying streams.
 - Keep generated media/container properties output-owned; metadata copy must retain target image geometry.
 

@@ -50,17 +50,17 @@ class XiaomiRestoreRefusalTests(TemporaryDirectoryTestCase):
                     single, double = self.layout(atom), self.layout(atom, atom)
                     source, target = (double, single) if side == "source" else (single, double)
                     with self.assertRaisesRegex(MediaError, f"Multiple direct moov/{kind} boxes"):
-                        METADATA.restorable_xiaomi_atoms(source, target)
+                        METADATA.restorable_camera_atoms(source, target)
 
     def test_detected_metadata_without_moov_atom_is_refused(self) -> None:
         with self.assertRaisesRegex(MediaError, "without a restorable moov atom"):
-            METADATA.restorable_xiaomi_atoms(self.layout(), self.layout())
+            METADATA.restorable_camera_atoms(self.layout(), self.layout())
 
     def test_restored_output_missing_an_atom_is_refused(self) -> None:
         edited = self.write("edited.mp4", mp4(META))
         atom = self.write("source.udta", UDTA)
         with self.assertRaisesRegex(MediaError, "does not contain exactly one moov/udta box"):
-            METADATA.verify_restored_xiaomi_atoms(
+            METADATA.verify_restored_camera_atoms(
                 "mp4extract", edited, {"udta": atom}, {"udta": "x"}, self.directory
             )
 
@@ -72,7 +72,7 @@ class XiaomiRestoreRefusalTests(TemporaryDirectoryTestCase):
             mock.patch.object(METADATA, "run", side_effect=extract_writing(b"changed udta")),
             self.assertRaisesRegex(MediaError, "moov/udta is not byte-identical"),
         ):
-            METADATA.verify_restored_xiaomi_atoms(
+            METADATA.verify_restored_camera_atoms(
                 "mp4extract", edited, {"udta": atom}, hashes, self.directory
             )
 
@@ -83,7 +83,7 @@ class XiaomiRestoreRefusalTests(TemporaryDirectoryTestCase):
             mock.patch.object(METADATA, "run", side_effect=extract_writing(UDTA)),
             self.assertRaisesRegex(MediaError, "moov/udta hash differs"),
         ):
-            METADATA.verify_restored_xiaomi_atoms(
+            METADATA.verify_restored_camera_atoms(
                 "mp4extract", edited, {"udta": atom}, {"udta": "0" * 64}, self.directory
             )
 
@@ -103,7 +103,7 @@ class XiaomiRestoreRefusalTests(TemporaryDirectoryTestCase):
             mock.patch.object(METADATA, "run", side_effect=run),
             self.assertRaisesRegex(MediaError, "Bento4 did not create a restored output"),
         ):
-            METADATA.restore_xiaomi_atoms(source, target)
+            METADATA.restore_camera_atoms(source, target)
         self.assertEqual(target.read_bytes(), before)
         self.assertEqual(
             sorted(p.name for p in self.directory.iterdir()), ["source.mp4", "target.mp4"]

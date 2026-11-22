@@ -1,12 +1,12 @@
 # Media
 
 Safe metadata editing, remuxing, and HEVC conversion for personal photo and video archives. `media` preserves standard
-metadata and Xiaomi/Android MP4 atoms, verifies every result, and publishes changes atomically.
+metadata and Xiaomi/Android and GoPro MP4 atoms, verifies every result, and publishes changes atomically.
 
 ## Prerequisites
 
 - Project tool versions from `mise.toml` (Python, uv, FFmpeg, FFprobe, qt-faststart, ExifTool, and Bento4
-  `mp4extract`/`mp4edit` for Xiaomi/Android MP4 metadata). Checks run against these pinned versions.
+  `mp4extract`/`mp4edit` for Xiaomi/Android and GoPro MP4 metadata). Checks run against these pinned versions.
 - A C compiler (`cc`) to build qt-faststart from the official FFmpeg source archive during `mise install`.
 - Perl for ExifTool.
 - For the installed command outside mise, `make install` also installs ExifTool and Bento4 with Homebrew.
@@ -140,7 +140,13 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
   color, and preserved metadata, including PNG rendering chunks. APNG rotation, mirrored/conflicting orientations,
   and HEIC files without a single existing primary rotation tag are refused. Use
   `media verify ORIGINAL IMAGE --rotate DEGREES` with a saved original to verify separately.
-- Videos preserve streams, chapters, timing, orientation, color signaling, capture metadata, and Xiaomi atoms.
+- Videos preserve streams, chapters, timing, orientation, color signaling, capture metadata, and Xiaomi/GoPro camera atoms
+  (`moov/udta` and `moov/meta`, restored byte-for-byte; GoPro keeps model, serials, and settings there).
+- FFmpeg conversions drop data tracks FFmpeg cannot write to MP4 (no codec, such as `tmcd` timecode or GoPro `fdsc`)
+  and print a warning naming each dropped track. FFmpeg rebuilds the timecode track from the video timecode, which
+  verification requires to match the source. GoPro GPS/telemetry (`gpmd`) is a supported track and is kept.
+- FFmpeg conversions restore each track's volume and language codes, which FFmpeg resets (GoPro audio is quieter
+  than the default volume), and verify them.
 - FFmpeg conversions retain source container clocks and copied audio edits, including AAC priming. HEVC presentation
   spans are verified against container edits when frame reordering changes reported decode durations.
   Camera audio duration headers are restored only when decode and composition sample timing tables match exactly.
