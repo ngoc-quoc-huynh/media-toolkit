@@ -1201,9 +1201,9 @@ checksum = "sha256:cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f
 url = "https://ffmpeg.org/releases/ffmpeg-9.0.1.tar.xz"
 
 [[tools."pipx:coverage"]]
-version = "7.17.4"
+version = "7.17.5"
 backend = "pipx:coverage"
-specifiers = ["7.17.4"]
+specifiers = ["7.17.5"]
 
 [[tools."pipx:mypy"]]
 version = "2.4.1"
