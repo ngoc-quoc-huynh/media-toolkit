@@ -10,7 +10,7 @@ locked = true
 ffmpeg = "9.0.1"
 python = "3.15.2"
 ruff = "0.17.5"
-uv = "0.13.10"
+uv = "0.13.12"
 "pipx:coverage" = "7.17.5"
 "pipx:mypy" = "2.4.1"
 
