@@ -12,7 +12,7 @@ python = "3.15.3"
 ruff = "0.17.7"
 uv = "0.13.15"
 "pipx:coverage" = "7.17.5"
-"pipx:mypy" = "2.4.1"
+"pipx:mypy" = "2.5.0"
 
 [tools."http:qt-faststart"]
 version = "9.0.1"
