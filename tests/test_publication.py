@@ -118,7 +118,10 @@ class TransformTests(unittest.TestCase):
             source.write_bytes(b"s" * 10)
             output.write_bytes(b"existing")
             with (
-                mock.patch.object(operations, "mp4_layout", return_value=None),
+                # The source, then the encoded output: here only the complete file is too large.
+                mock.patch.object(
+                    operations, "mp4_layout", side_effect=[None, mock.Mock(top_level=[])]
+                ),
                 mock.patch.object(operations, "probe", return_value=probe_data),
                 mock.patch.object(operations, "preservation_timing_arguments", return_value=[]),
                 mock.patch.object(operations, "restore_audio_edit_lists"),

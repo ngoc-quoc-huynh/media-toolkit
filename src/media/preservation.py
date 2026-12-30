@@ -22,6 +22,7 @@ from .metadata import (
     IMAGE_GEOMETRY_TAGS,
     Overrides,
     exif_json,
+    exif_json_many,
     png_preservation_hash,
 )
 from .mp4 import Box, read_box, read_boxes
@@ -70,6 +71,9 @@ class PermittedChanges:
     blocks: str
     dates: bool = False
     repacked: bool = False  # Bento4 may merge media boxes and drop unused bytes between chunks.
+
+
+NO_CHANGES = PermittedChanges("", "")
 
 
 def copy_changes(kind: str, *, camera_atoms: bool) -> PermittedChanges:
@@ -413,7 +417,11 @@ def compare_unrequested_tags(source: Path, target: Path, changes: PermittedChang
     requested = re.compile(changes.tags)
     geometry = re.compile(rf"(EXIF|XMP):(.*:)?({GEOMETRY_TAGS})")
     tags = ("-G0:1:4", "-all:all", "--System:all", "--Composite:all", "--ExifTool:all")
-    before, after = (_count_values(exif_json(path, tags, binary=True)) for path in (source, target))
+    batch = exif_json_many((source, target), tags, binary=True)
+    before, after = (
+        _count_values(batch.get(path) or exif_json(path, tags, binary=True))
+        for path in (source, target)
+    )
     return [
         f"Unrequested metadata differs: {key}"
         for key in sorted(before.keys() | after.keys())

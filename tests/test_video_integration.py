@@ -64,6 +64,40 @@ class VideoIntegrationTests(unittest.TestCase):
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(source.read_bytes(), original)
 
+    def test_threaded_frame_scan_matches_one_thread_and_refuses_damage(self) -> None:
+        real_popen = subprocess.Popen
+        for encoder in ("libx264", "libx265"):
+            with self.subTest(encoder=encoder), tempfile.TemporaryDirectory() as directory:
+                source = Path(directory) / "source.mp4"
+                subprocess.run(
+                    [
+                        *("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi"),
+                        *("-i", "testsrc2=size=320x240:rate=25:duration=2"),
+                        *("-c:v", encoder, "-x265-params", "log-level=error", str(source)),
+                    ],
+                    check=True,
+                )
+
+                def one_thread(command: list[str], **options: object) -> subprocess.Popen[str]:
+                    threads = command.index("-threads") + 1
+                    self.assertEqual(command[threads], "0")
+                    command = [*command[:threads], "1", *command[threads + 1 :]]
+                    return real_popen(command, **options)
+
+                frames = VIDEO_PROBE.video_frame_timings(source)
+                self.assertEqual(len(frames), 50)
+                with mock.patch.object(VIDEO_PROBE.subprocess, "Popen", side_effect=one_thread):
+                    self.assertEqual(VIDEO_PROBE.video_frame_timings(source), frames)
+
+                packets = VIDEO_PROBE.remux_packet_digests(source, (0,))
+                data = bytearray(source.read_bytes())
+                middle = data.index(b"mdat") + (data.rindex(b"moov") - data.index(b"mdat")) // 2
+                data[middle : middle + 4000] = bytes(255 - n for n in data[middle : middle + 4000])
+                source.write_bytes(data)
+                self.assertNotEqual(VIDEO_PROBE.remux_packet_digests(source, (0,)), packets)
+                with self.assertRaisesRegex(MediaError, "Could not reliably decode"):
+                    VIDEO_PROBE.video_frame_timings(source)
+
     def test_conversions_preserve_audio_duration_header_beyond_sample_table_total(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source.mov"
@@ -660,6 +694,89 @@ class VideoIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(streams[1]["codec_name"], "aac")
             VIDEO.verify_files(source, output, max_long_edge=32)
+
+    def write_noisy_video(self, path: Path) -> None:
+        """A video that becomes larger at the fixed HEVC quality.
+
+        FFmpeg only notices its size limit after every 256 KiB, so this needs incompressible frames.
+        """
+        subprocess.run(
+            [
+                *("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi"),
+                *("-i", "testsrc2=size=160x120:rate=25:duration=4"),
+                *("-vf", "noise=alls=80:allf=t", "-c:v", "libx264", "-pix_fmt", "yuv420p"),
+                *("-crf", "30", str(path)),
+            ],
+            check=True,
+        )
+
+    def test_hevc_encoding_stops_when_the_output_reaches_the_source_size(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary).resolve() / "source.mp4"
+            self.write_noisy_video(source)
+            original = source.read_bytes()
+            encodings = []
+
+            def encode(arguments: list[str], **options: object) -> None:
+                real_run(arguments, **options)
+                encodings.append(arguments)
+                frames = VIDEO.probe(Path(arguments[-1]))["streams"][0]["nb_frames"]
+                self.assertLess(int(frames), 100)
+
+            real_run = OPERATIONS.ffmpeg_run
+            errors = io.StringIO()
+            with (
+                mock.patch.object(OPERATIONS, "ffmpeg_run", side_effect=encode),
+                mock.patch.object(OPERATIONS, "copy_metadata_with_exiftool") as write_metadata,
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(errors),
+            ):
+                with self.assertRaisesRegex(
+                    MediaError, "HEVC output is not smaller; refusing to publish"
+                ):
+                    OPERATIONS.transform(
+                        source,
+                        source.with_name("output.mp4"),
+                        mode="hevc",
+                        overrides=METADATA.Overrides(),
+                        force=False,
+                    )
+                OPERATIONS.transform_directory(
+                    source.parent, mode="hevc", overrides=METADATA.Overrides(), force=False
+                )
+            write_metadata.assert_not_called()
+            self.assertEqual(len(encodings), 2)
+            self.assertRegex(errors.getvalue(), r"Skipped: .*HEVC output is not smaller")
+            self.assertEqual(source.read_bytes(), original)
+            self.assertEqual(
+                [path for path in source.parent.rglob("*") if path.is_file()], [source]
+            )
+
+    def test_hevc_output_cut_below_the_source_size_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            self.write_noisy_video(source)
+            pad_mp4(source, 1024 * 1024)
+
+            def encode_part(arguments: list[str], **options: object) -> None:
+                limit = arguments.index("-fs") + 1
+                self.assertEqual(arguments[limit], str(source.stat().st_size))
+                real_run([*arguments[:limit], "300000", *arguments[limit + 1 :]], **options)
+
+            real_run = OPERATIONS.ffmpeg_run
+            with (
+                mock.patch.object(OPERATIONS, "ffmpeg_run", side_effect=encode_part),
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertRaisesRegex(MediaError, "frame count differs"),
+            ):
+                OPERATIONS.transform(
+                    source,
+                    source.with_name("output.mp4"),
+                    mode="hevc",
+                    overrides=METADATA.Overrides(),
+                    force=False,
+                )
+            self.assertEqual(list(Path(temporary).iterdir()), [source])
 
     def test_hevc_conversion_preserves_variable_frame_timing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

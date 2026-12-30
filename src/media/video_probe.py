@@ -172,7 +172,7 @@ def _parse_remux_packet(
         and re.search(r"(?:^|\|)dts=-?\d+(?:\||$)", fields) is not None
         and duration_match is not None
         and flags_match is not None
-        and re.search(r"(?:^|\|)data_hash=SHA256:[0-9a-f]{64}(?:\||$)", fields) is not None
+        and re.search(r"(?:^|\|)data_hash=SHA512/256:[0-9a-f]{64}(?:\||$)", fields) is not None
     )
     if not valid:
         return True, None
@@ -484,6 +484,9 @@ def video_frame_timings(
                 require_tool("ffprobe"),
                 "-v",
                 "error",
+                # FFprobe decodes with one thread unless told to use all cores.
+                "-threads",
+                "0",
                 "-select_streams",
                 "v:0",
                 "-show_frames",
@@ -557,7 +560,7 @@ def remux_packet_digests(
         "-show_entries",
         "packet=stream_index,pts,dts,duration,flags,data_hash:packet_side_data",
         "-show_data_hash",
-        "sha256",
+        "SHA512/256",  # As strong as SHA-256 and faster in FFmpeg's portable code.
         "-of",
         FFPROBE_COMPACT_FORMAT,
         *(["-select_streams", stream_specifier] if stream_specifier is not None else []),

@@ -155,7 +155,8 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
   spans are verified against container edits when frame reordering changes reported decode durations.
   Camera audio duration headers are restored only when decode and composition sample timing tables match exactly.
 - Plain MP4-to-MP4 remuxes use FFmpeg's `qt-faststart` when available to relocate container metadata without rewriting
-  packets.
+  packets. Equal stored bytes then prove that the container only moved; any difference falls back to comparing
+  every packet.
 - Remux `--rotate` sets display rotation metadata without re-encoding. Positive degrees rotate counter-clockwise;
   supported values are `0`, `-90`, `90`, and `180`.
 - HEVC uses the fixed x265 `slow`, CRF 20, 4:2:0 10-bit `hvc1` preset. Use `media remux` when HEVC input should keep its
@@ -166,7 +167,8 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
   pixel-format reductions. Missing or unknown field order requires every decoded frame to report progressive;
   incomplete decoding or indeterminate frame flags are rejected.
 - HEVC publishes only a verified output that is smaller than the source. CRF does not guarantee a reduction, so an
-  equal-size or larger temporary output is deleted and reported as a failure.
+  equal-size or larger temporary output is deleted and reported as a failure. Encoding stops early once the output
+  has reached the source size.
 - Edits use verified temporary files and atomic replacement. Existing outputs require `--force`; symbolic-link targets
   and source/output aliases are rejected. Publishing a new output or an in-place edit requires hard-link support to
   prevent overwriting a file created by another process.

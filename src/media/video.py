@@ -12,7 +12,7 @@ from typing import Any
 
 from .console import stage, status
 from .core import MediaError, media_kind, require_file
-from .metadata import Overrides, compare_image_rotation, exif_json
+from .metadata import Overrides, compare_image_rotation, exif_json, exif_json_many
 from .metadata_compare import (
     compare_camera_metadata,
     compare_capture_date_metadata,
@@ -30,6 +30,7 @@ from .mp4 import (
     video_edit_duration,
 )
 from .preservation import (
+    NO_CHANGES,
     PermittedChanges,
     UnsupportedLayoutError,
     compare_stored_blocks,
@@ -237,6 +238,8 @@ def _compare_video_probe_metadata(
     expected_dimensions: tuple[int, int] | None,
     require_square_pixels: bool,
     expected_rotation: int | None,
+    *,
+    packets_proven: bool = False,
 ) -> list[str]:
     errors: list[str] = []
     allowed_hevc_duration_delta: float | None = None
@@ -255,7 +258,7 @@ def _compare_video_probe_metadata(
             )
         )
         errors.extend(timing_errors)
-    if mode == "remux":
+    if mode == "remux" and not packets_proven:
         packet_errors, remux_packet_proof = _compare_remux_packet_metadata(
             source, target, source_probe, target_probe
         )
@@ -279,6 +282,14 @@ def _compare_video_probe_metadata(
         )
     )
     return errors
+
+
+def _only_moved(source: Path, target: Path) -> bool:
+    """Prove from the stored bytes that boxes may have moved but nothing else changed."""
+    try:
+        return not compare_stored_blocks(source, target, NO_CHANGES)
+    except UnsupportedLayoutError:
+        return False
 
 
 def _compare_video_file_metadata(
@@ -307,6 +318,7 @@ def _compare_video_file_metadata(
         expected_dimensions,
         require_square_pixels,
         expected_rotation,
+        packets_proven=mode == "remux" and _only_moved(source, target),
     )
     if mode in {"hevc", "remux"}:
         if mp4_layout(target).faststart is not True:
@@ -346,7 +358,8 @@ def compare_metadata(
     track_map: Mapping[int, int] | None = None,
 ) -> list[str]:
     kind = media_kind(source)
-    source_meta, target_meta = exif_json(source), exif_json(target)
+    batch = exif_json_many((source, target))
+    source_meta, target_meta = (batch.get(path) or exif_json(path) for path in (source, target))
     expected_gps = expected_gps_value(source_meta, overrides)
     errors = compare_gps_metadata(source_meta, target_meta, kind, overrides, expected_gps)
     errors.extend(compare_tag_metadata(source_meta, target_meta, overrides))

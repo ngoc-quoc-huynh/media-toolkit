@@ -394,9 +394,9 @@ class VideoTimingTests(unittest.TestCase):
         process = mock.Mock()
         process.stdout = io.StringIO(
             "stream_index=0|pts=0|dts=0|duration=1|flags=K__|"
-            "data_hash=SHA256:" + "a" * 64 + "\n"
+            "data_hash=SHA512/256:" + "a" * 64 + "\n"
             "stream_index=1|pts=0|dts=0|duration=1|flags=K__|"
-            "data_hash=SHA256:" + "b" * 64 + "\n"
+            "data_hash=SHA512/256:" + "b" * 64 + "\n"
         )
         process.wait.return_value = 0
         with (

@@ -13,7 +13,7 @@ from unittest import mock
 
 from helpers import box, png, png_chunk
 
-from media import core, metadata, mp4, operations, video
+from media import core, metadata, mp4, operations, preservation, video
 
 PALETTE = b"\xff\x00\x00\x00\x00\xff"
 ICC_PROFILE = struct.pack(">I", 132) + b"\0" * 32 + b"acsp" + b"\0" * 88 + struct.pack(">I", 0)
@@ -356,6 +356,87 @@ class VideoPreservationTests(PreservationTestCase):
         table = struct.pack(">IIII", 0, 1, video.index(b"mdat") + 100, 50)
         self.use("video.mp4", with_movie_box(video, box(b"gps ", table)))
         self.assert_refused(patch_box(b"gps ", 8, struct.pack(">I", 200)))
+
+
+def with_long_offsets(data: bytes) -> bytes:
+    """Store chunk offsets with 64 bits, as qt-faststart does for large files."""
+    result = data
+    for table in reversed(list(re.finditer(b"stco", data))):
+        start, size = table.start() - 4, int.from_bytes(data[table.start() - 4 : table.start()])
+        entries = struct.iter_unpack(">I", data[start + 16 : start + size])
+        payload = data[start + 8 : start + 16] + b"".join(struct.pack(">Q", *e) for e in entries)
+        result = result[:start] + box(b"co64", payload) + result[start + size :]
+        for parent in (b"stbl", b"minf", b"mdia", b"trak", b"moov"):
+            at = data.rindex(parent, 0, start) - 4
+            grown = int.from_bytes(result[at : at + 4]) + len(payload) + 8 - size
+            result = result[:at] + struct.pack(">I", grown) + result[at + 4 :]
+    return result
+
+
+class FaststartMoveTests(PreservationTestCase):
+    """Equal stored bytes prove a moved container; anything else needs the packet comparison."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.source, self.output = self.root / "source.mp4", self.root / "output.mp4"
+        self.source.write_bytes(with_movie_box(synthetic_video(), box(b"note", b"kept")))
+        self.digests = self.enterContext(
+            mock.patch.object(video, "remux_packet_digests", wraps=video.remux_packet_digests)
+        )
+
+    def remux(self, rotation: int | None = None) -> None:
+        operations.transform(
+            self.source,
+            self.output,
+            mode="remux",
+            overrides=metadata.Overrides(),
+            force=True,
+            rotation=rotation,
+        )
+
+    def test_moved_container_needs_no_packet_comparison(self) -> None:
+        self.remux()
+        self.assertTrue(mp4.mp4_layout(self.output).faststart)
+        self.digests.assert_not_called()
+        self.remux(rotation=90)
+        self.digests.assert_called()
+
+    def test_any_other_difference_is_left_to_the_packet_comparison(self) -> None:
+        self.remux()
+        moved = self.output.read_bytes()
+        for name, damage, refused in (
+            ("file type", patch_box(b"ftyp", 8, b"test"), False),
+            ("unknown movie box", swap(b"kept", b"lost"), False),
+            ("renamed padding box", swap(box(b"free"), box(b"skip")), False),
+            ("added box", lambda path: path.write_bytes(moved + box(b"free", b"new")), False),
+            ("media data", patch_box(b"mdat", 2000, b"damage"), True),
+            ("chunk offset", patch_box(b"stco", 8, struct.pack(">I", 9000)), True),
+            ("media timescale", patch_box(b"mdhd", 12, struct.pack(">I", 25600)), True),
+            ("sample size", patch_box(b"stsz", 12, struct.pack(">I", 40)), True),
+        ):
+            with self.subTest(name=name):
+                self.output.write_bytes(moved)
+                damage(self.output)
+                self.digests.reset_mock()
+                with (
+                    self.assertRaisesRegex(core.MediaError, "Verification failed")
+                    if refused
+                    else contextlib.nullcontext()
+                ):
+                    video.verify_files(self.source, self.output, mode="remux")
+                self.digests.assert_called()
+
+    def test_moved_container_with_long_offsets_is_recognised(self) -> None:
+        data = with_long_offsets(self.source.read_bytes())
+        self.assertIn(b"co64", data)
+        self.output.write_bytes(data)
+        compare = preservation.compare_stored_blocks
+        self.assertEqual(compare(self.source, self.output, preservation.NO_CHANGES), [])
+        patch_box(b"co64", 15, bytes([data[data.index(b"co64") + 19] ^ 1]))(self.output)
+        self.assertEqual(
+            compare(self.source, self.output, preservation.NO_CHANGES),
+            ["Stored media data differs: moov/trak/mdia/minf/stbl/stco"],
+        )
 
 
 class CameraAtomCopyTests(PreservationTestCase):

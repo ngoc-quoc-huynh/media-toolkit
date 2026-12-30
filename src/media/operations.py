@@ -1,6 +1,7 @@
 """Atomic media transforms, publication, editing, and archive commands."""
 
 import errno
+import itertools
 import os
 import re
 import shlex
@@ -30,11 +31,13 @@ from .core import (
     run,
 )
 from .metadata import (
+    EXIF_BATCH_SIZE,
     IMPORTANT_TAGS,
     Overrides,
     apply_overrides,
     copy_metadata_with_exiftool,
     exif_json,
+    exif_json_many,
     gps_validation_errors,
     restore_camera_atoms,
     validate_overrides,
@@ -445,6 +448,7 @@ def ffmpeg_transform(
         require_tool("mp4edit")
     duration_seconds: float | None = None
     expected_dimensions: tuple[int, int] | None = None
+    source_size = source.stat().st_size
     source_probe = probe(source)
     dropped = codecless_data_streams(source_probe)
     if dropped:
@@ -470,6 +474,8 @@ def ffmpeg_transform(
             source_stream=source_stream,
             dropped_indexes=dropped_indexes,
         )
+        # FFmpeg stops soon after this size, reports success, and leaves a truncated file.
+        arguments[-1:-1] = ["-fs", str(source_size)]
     else:
         raise MediaError(f"Unknown transform mode: {mode}")
     arguments[-1:-1] = preservation_timing_arguments(source, source_probe)
@@ -479,6 +485,14 @@ def ffmpeg_transform(
         duration_seconds=duration_seconds,
         show_eta=mode == "hevc",
     )
+    if mode == "hevc":
+        # Later steps rewrite only moov, so the complete output would be larger than this.
+        encoded = sum(box.size for box in mp4_layout(temporary).top_level if box.kind != "moov")
+        if encoded >= source_size:
+            raise MediaError(
+                "HEVC output is not smaller; refusing to publish. "
+                f"Encoding reached the source size of {format_size(source_size)}."
+            )
     restore_audio_edit_lists(source, temporary)
     restore_track_headers(source, temporary, track_number_map(source_probe, probe(temporary)))
     stage("Preserving metadata...")
@@ -1214,9 +1228,9 @@ def image_extension(path: Path, metadata: dict[str, Any]) -> str:
     return suffix if suffix in extensions else extensions[0]
 
 
-def archive_metadata_errors(path: Path) -> list[str]:
+def archive_metadata_errors(path: Path, metadata: dict[str, Any] | None = None) -> list[str]:
     try:
-        metadata = exif_json(path)
+        metadata = metadata or exif_json(path)
     except MediaError as error:
         return [str(error)]
     errors = gps_validation_errors(metadata)
@@ -1244,8 +1258,8 @@ def archive_video_errors(path: Path) -> list[str]:
     return []
 
 
-def archive_file_errors(path: Path) -> list[str]:
-    errors = archive_metadata_errors(path)
+def archive_file_errors(path: Path, metadata: dict[str, Any] | None = None) -> list[str]:
+    errors = archive_metadata_errors(path, metadata)
     errors.extend(archive_video_errors(path))
     return errors
 
@@ -1283,9 +1297,11 @@ def validate_archive(path_value: str | Path = ".", *, move_failed: bool = True) 
     except OSError as error:
         raise MediaError(f"Could not prepare validation files: {error}") from error
     failed: list[Path] = []
-    for path in files:
-        if not print_archive_result(path, archive_file_errors(path)):
-            failed.append(path)
+    for batch in itertools.batched(files, EXIF_BATCH_SIZE, strict=False):
+        metadata = exif_json_many(batch)
+        for path in batch:
+            if not print_archive_result(path, archive_file_errors(path, metadata.get(path))):
+                failed.append(path)
     print_archive_summary(files, failed)
     if failed and move_failed:
         move_failed_files(failed, identities)
@@ -1322,17 +1338,19 @@ def move_failed_files(
 def prepare_extension_fixes(files: Sequence[Path]) -> list[PreparedRename]:
     fixes: list[PreparedRename] = []
     outputs: set[Path] = set()
-    for path in files:
-        source = require_writable_file(path)
-        identity = file_identity(source)
-        extension = image_extension(source, exif_json(source))
-        if source.suffix.lower() == extension:
-            continue
-        output = source.with_suffix(extension)
-        if os.path.lexists(output) or output in outputs:
-            raise MediaError(f"Extension fix destination already exists or collides: {output}")
-        outputs.add(output)
-        fixes.append(PreparedRename(source, output, identity))
+    for batch in itertools.batched(files, EXIF_BATCH_SIZE, strict=False):
+        # Identities come first so that a file changed after its metadata was read is refused.
+        identities = {source: file_identity(source) for source in map(require_writable_file, batch)}
+        metadata = exif_json_many(tuple(identities))
+        for source, identity in identities.items():
+            extension = image_extension(source, metadata.get(source) or exif_json(source))
+            if source.suffix.lower() == extension:
+                continue
+            output = source.with_suffix(extension)
+            if os.path.lexists(output) or output in outputs:
+                raise MediaError(f"Extension fix destination already exists or collides: {output}")
+            outputs.add(output)
+            fixes.append(PreparedRename(source, output, identity))
     return fixes
 
 

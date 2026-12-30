@@ -294,6 +294,7 @@ class ArchiveTests(unittest.TestCase):
 
             with (
                 mock.patch.object(OPERATIONS, "require_tool", return_value="exiftool"),
+                mock.patch.object(OPERATIONS, "exif_json_many", return_value={}),
                 mock.patch.object(OPERATIONS, "exif_json", side_effect=metadata),
                 mock.patch.object(OPERATIONS, "mp4_layout", side_effect=layout),
                 contextlib.redirect_stdout(io.StringIO()) as stdout,
@@ -364,6 +365,7 @@ class ArchiveMoveTests(unittest.TestCase):
         self.destination = self.directory / "failed"
         self.output = self.destination / self.source.name
         self.enterContext(mock.patch.object(OPERATIONS, "require_tool", return_value="exiftool"))
+        self.enterContext(mock.patch.object(OPERATIONS, "exif_json_many", return_value={}))
         self.errors = self.enterContext(
             mock.patch.object(OPERATIONS, "archive_file_errors", return_value=["missing GPS"])
         )
@@ -385,7 +387,7 @@ class ArchiveMoveTests(unittest.TestCase):
             os.utime(path, ns=(1_700_000_000_000_000_000, 1_700_000_001_000_000_000))
             originals[path] = path.stat()
 
-        def errors(path: Path) -> list[str]:
+        def errors(path: Path, _metadata: object) -> list[str]:
             self.assertTrue(all(item.exists() for item in (self.source, second, valid)))
             self.assertFalse(self.destination.exists())
             return [] if path == valid else ["missing GPS"]
@@ -418,7 +420,7 @@ class ArchiveMoveTests(unittest.TestCase):
     def test_single_file_moves_only_that_file(self) -> None:
         second = self.second_source()
         self.assertEqual(MEDIA.main(["validate", str(self.source)]), 1)
-        self.errors.assert_called_once_with(self.source)
+        self.errors.assert_called_once_with(self.source, None)
         self.assertTrue(second.exists())
         self.assertFalse(self.source.exists())
         self.assertTrue(self.output.exists())
@@ -451,9 +453,9 @@ class ArchiveMoveTests(unittest.TestCase):
         alias = self.directory / "alias.jpg"
         alias.symlink_to(nested_image)
         self.assertEqual(OPERATIONS.validate_archive(self.directory), 1)
-        self.errors.assert_called_once_with(self.source)
+        self.errors.assert_called_once_with(self.source, None)
         self.assertEqual(OPERATIONS.validate_archive(self.directory), 1)
-        self.errors.assert_called_once_with(self.source)
+        self.errors.assert_called_once_with(self.source, None)
         self.assertTrue(alias.is_symlink())
         self.assertEqual(nested_image.read_bytes(), b"nested image")
         self.assertTrue(self.output.exists())
@@ -540,7 +542,7 @@ class ArchiveMoveTests(unittest.TestCase):
     def test_source_changes_during_validation_abort_before_moving_anything(self) -> None:
         second = self.second_source()
 
-        def errors(path: Path) -> list[str]:
+        def errors(path: Path, _metadata: object) -> list[str]:
             if path == second:
                 self.source.write_bytes(b"changed during validation")
             return ["missing GPS"]
@@ -556,7 +558,7 @@ class ArchiveMoveTests(unittest.TestCase):
         target = self.directory / "unrelated.txt"
         target.write_bytes(b"keep")
 
-        def errors(_path: Path) -> list[str]:
+        def errors(_path: Path, _metadata: object) -> list[str]:
             self.source.unlink()
             self.source.symlink_to(target)
             return ["missing GPS"]

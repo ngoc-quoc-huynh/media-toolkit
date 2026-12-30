@@ -27,6 +27,8 @@ class ExtensionFixTests(unittest.TestCase):
         )
         self.metadata = metadata.start()
         self.addCleanup(metadata.stop)
+        # The synthetic contents are not real images; only the patched reader above knows them.
+        self.enterContext(mock.patch.object(OPERATIONS, "exif_json_many", return_value={}))
         tool = mock.patch.object(OPERATIONS, "require_tool", return_value="exiftool")
         tool.start()
         self.addCleanup(tool.stop)

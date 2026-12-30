@@ -9,7 +9,7 @@ import math
 import os
 import re
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -48,6 +48,7 @@ IMAGE_DATE_TAGS = (
     "XMP-photoshop:DateCreated",
 )
 IMAGE_ROTATIONS = {0: 1, -90: 6, 90: 8, 180: 3}
+EXIF_BATCH_SIZE = 50
 IMPORTANT_TAGS = (
     "-FileType",
     "-MIMEType",
@@ -113,13 +114,7 @@ class AtomBaseline:
     has_keys_creation_date: bool
 
 
-def exif_json(
-    path: Path,
-    tags: Iterable[str] = IMPORTANT_TAGS,
-    *,
-    numeric: bool = True,
-    binary: bool = False,
-) -> dict[str, Any]:
+def _exif_read_command(tags: Iterable[str], *, numeric: bool, binary: bool) -> list[str]:
     command = [
         require_tool("exiftool"),
         "-j",
@@ -136,12 +131,47 @@ def exif_json(
     if binary:
         command.append("-b")
     command.extend(tags)
-    command.append(str(path))
+    return command
+
+
+def exif_json(
+    path: Path,
+    tags: Iterable[str] = IMPORTANT_TAGS,
+    *,
+    numeric: bool = True,
+    binary: bool = False,
+) -> dict[str, Any]:
+    command = [*_exif_read_command(tags, numeric=numeric, binary=binary), str(path)]
     try:
         values = json.loads(run(command, timeout=TOOL_READ_TIMEOUT).stdout)
     except json.JSONDecodeError as error:
         raise MediaError(f"ExifTool returned invalid JSON for {path}: {error}") from error
     return values[0] if values else {}
+
+
+def exif_json_many(
+    paths: Sequence[Path], tags: Sequence[str] = IMPORTANT_TAGS, *, binary: bool = False
+) -> dict[Path, dict[str, Any]]:
+    """Read several files with one ExifTool process.
+
+    Callers must read a file missing from the result with `exif_json`, which reports its error.
+    """
+    if len(paths) < 2:
+        return {}
+    command = [*_exif_read_command(tags, numeric=True, binary=binary), *map(str, paths)]
+    try:
+        result = run(command, check=False, timeout=TOOL_READ_TIMEOUT)
+        if result.returncode:
+            # One unreadable file fails the whole process; separate it from the others.
+            middle = len(paths) // 2
+            return exif_json_many(paths[:middle], tags, binary=binary) | exif_json_many(
+                paths[middle:], tags, binary=binary
+            )
+        values = json.loads(result.stdout)
+    except MediaError, json.JSONDecodeError:
+        return {}
+    names = {str(path): path for path in paths}
+    return {names[item["SourceFile"]]: item for item in values if item["SourceFile"] in names}
 
 
 def normalize_list(value: Any) -> list[str]:
