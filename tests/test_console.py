@@ -208,6 +208,8 @@ class BatchOutputTests(unittest.TestCase):
         for path in self.paths:
             path.write_bytes(b"original")
         self.overrides = Overrides(tagadd=["test"])
+        self.backup = self.directory / "backup"
+        self.kept = f"Originals kept in: {self.backup}\n"
         self.stdout = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         self.stderr = self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.enterContext(
@@ -238,10 +240,12 @@ class BatchOutputTests(unittest.TestCase):
             f"Updated: {self.paths[0]}\nUpdated: {self.paths[1]}\n"
             "Summary: 2 files updated | elapsed 00:00:03\n",
         )
-        self.assertEqual(self.stderr.getvalue(), f"Preparing: 2 media files in {self.directory}\n")
+        self.assertEqual(
+            self.stderr.getvalue(), f"Preparing: 2 media files in {self.directory}\n{self.kept}"
+        )
         for path in self.paths:
             self.assertEqual(path.read_bytes(), b"edited")
-        self.assertEqual(sorted(self.directory.iterdir()), self.paths)
+        self.assertEqual(sorted(self.directory.iterdir()), [*self.paths, self.backup])
 
     def test_preparation_failure_has_no_success_output_and_keeps_originals(self) -> None:
         self.verify.side_effect = [[], ["simulated metadata mismatch"]]
@@ -267,7 +271,7 @@ class BatchOutputTests(unittest.TestCase):
             mock.patch.object(operations.os, "link", side_effect=link),
             self.assertRaisesRegex(MediaError, "publication failed"),
         ):
-            operations.edit_directory(self.directory, self.overrides)
+            operations.edit_directory(self.directory, self.overrides, backup=False)
         self.assertEqual(self.stdout.getvalue(), "")
         for path in self.paths:
             self.assertEqual(path.read_bytes(), b"original")
@@ -277,12 +281,14 @@ class BatchOutputTests(unittest.TestCase):
         self.paths[1].unlink()
         operations.edit_directory(self.directory, self.overrides)
         self.assertEqual(self.stdout.getvalue(), f"Updated: {self.paths[0]}\n")
-        self.assertEqual(self.stderr.getvalue(), f"Preparing: 1 media file in {self.directory}\n")
+        self.assertEqual(
+            self.stderr.getvalue(), f"Preparing: 1 media file in {self.directory}\n{self.kept}"
+        )
 
-    def test_explicit_single_file_output_is_unchanged(self) -> None:
+    def test_explicit_single_file_output(self) -> None:
         operations.edit_file(self.paths[0], self.overrides)
         self.assertEqual(self.stdout.getvalue(), f"Updated: {self.paths[0]}\n")
-        self.assertEqual(self.stderr.getvalue(), "")
+        self.assertEqual(self.stderr.getvalue(), self.kept)
 
     def test_empty_directory_does_not_report_success(self) -> None:
         for path in self.paths:

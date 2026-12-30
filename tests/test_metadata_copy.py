@@ -99,6 +99,7 @@ class ImageMetadataCopyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
     def make_image(self, name: str, size: str) -> Path:
         path = self.root / name

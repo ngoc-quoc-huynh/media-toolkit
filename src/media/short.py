@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import __version__
-from .console import OUTPUT_HELP
+from .console import BACKUP_HELP, OUTPUT_HELP
 from .metadata import IMAGE_ROTATIONS, Overrides
 from .operations import edit_directory, edit_file, inspect_file, metadata_copy
 
@@ -56,6 +56,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-C", "--tagsclear", action="store_true", help="remove all digiKam tags")
     parser.add_argument("-m", "--tag-mode", choices=("append", "replace"))
     parser.add_argument("-c", "--copy-meta", nargs=2, metavar=("SOURCE", "TARGET"))
+    parser.add_argument("--no-backup", action="store_false", dest="backup", help=BACKUP_HELP)
     return parser
 
 
@@ -111,12 +112,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     _validate_args(parser, args, editing=editing)
 
     if args.copy_meta is not None:
-        metadata_copy(*args.copy_meta)
+        metadata_copy(*args.copy_meta, backup=args.backup)
         return
     if args.file is None:
-        edit_directory(Path.cwd(), _overrides(args))
+        edit_directory(Path.cwd(), _overrides(args), backup=args.backup)
         return
     if not editing:
         inspect_file(args.file, show_all=False, validate=False)
         return
-    edit_file(args.file, _overrides(args))
+    edit_file(args.file, _overrides(args), backup=args.backup)

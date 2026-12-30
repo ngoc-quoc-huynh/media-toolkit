@@ -202,7 +202,9 @@ class ShortInterfaceTests(unittest.TestCase):
                 mock.patch.object(SHORT, "edit_file") as edit_file,
             ):
                 SHORT.main(arguments)
-            edit_file.assert_called_once_with("image.jpg", METADATA.Overrides(**values))
+            edit_file.assert_called_once_with(
+                "image.jpg", METADATA.Overrides(**values), backup=True
+            )
 
     def test_conflicting_short_tag_replacement_inputs_are_rejected(self) -> None:
         for arguments in (
@@ -228,7 +230,9 @@ class ShortInterfaceTests(unittest.TestCase):
                 mock.patch.object(SHORT, "edit_directory") as edit_directory,
             ):
                 SHORT.main(["-C"])
-        edit_directory.assert_called_once_with(directory, METADATA.Overrides(tagsclear=True))
+        edit_directory.assert_called_once_with(
+            directory, METADATA.Overrides(tagsclear=True), backup=True
+        )
 
     def test_media_dispatches_script_style_arguments(self) -> None:
         with mock.patch.object(SHORT, "main") as short_main:
@@ -241,7 +245,7 @@ class ShortInterfaceTests(unittest.TestCase):
             METADATA.validate_overrides(METADATA.Overrides(gps=""))
         with mock.patch.object(SHORT, "edit_file") as edit_file:
             SHORT.main(["image.jpg", "--gps", ""])
-        edit_file.assert_called_once_with("image.jpg", METADATA.Overrides(gps=""))
+        edit_file.assert_called_once_with("image.jpg", METADATA.Overrides(gps=""), backup=True)
 
     def test_no_file_edits_current_directory(self) -> None:
         overrides = METADATA.Overrides(gps="51.5,12.25", tagadd=["context/friends"])
@@ -252,7 +256,7 @@ class ShortInterfaceTests(unittest.TestCase):
                 mock.patch.object(SHORT, "edit_directory") as edit_directory,
             ):
                 SHORT.main(["-g", "51.5,12.25", "-t", "context/friends"])
-        edit_directory.assert_called_once_with(directory, overrides)
+        edit_directory.assert_called_once_with(directory, overrides, backup=True)
 
     def test_directory_edit_uses_supported_files_without_recursing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -278,7 +282,7 @@ class ShortInterfaceTests(unittest.TestCase):
                 mock.patch.object(OPERATIONS, "prepare_edit", side_effect=prepared) as prepare_edit,
                 mock.patch.object(OPERATIONS, "publish_edits") as publish_edits,
             ):
-                OPERATIONS.edit_directory(directory, overrides)
+                OPERATIONS.edit_directory(directory, overrides, backup=False)
         self.assertEqual(
             prepare_edit.call_args_list,
             [mock.call(path, overrides) for path in expected],

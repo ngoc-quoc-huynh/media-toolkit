@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from contextlib import nullcontext
 from pathlib import Path
 
-from .console import OUTPUT_HELP, status
+from .console import BACKUP_HELP, OUTPUT_HELP, status
 from .core import MediaError, media_kind, require_file
 from .metadata import Overrides
 from .mp4 import REMUX_ROTATIONS
@@ -45,6 +45,10 @@ def add_override_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("-x", "--tagremove", action="append", default=[], metavar="TAG")
     parser.add_argument("-T", "--tagsreplace", action="append", default=[], metavar="TAG")
     parser.add_argument("-C", "--tagsclear", action="store_true", help="remove all digiKam tags")
+
+
+def add_backup_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--no-backup", action="store_false", dest="backup", help=BACKUP_HELP)
 
 
 def overrides_from_args(args: argparse.Namespace) -> Overrides:
@@ -109,18 +113,23 @@ def build_parser() -> argparse.ArgumentParser:
     item = commands.add_parser("gpsset")
     item.add_argument("file")
     item.add_argument("coordinates")
+    add_backup_argument(item)
     item = commands.add_parser("dateset")
     item.add_argument("file")
     item.add_argument("capturedate", metavar="DATE", help="capture date/time (YYYY-MM-DD [HH:MM])")
+    add_backup_argument(item)
     item = commands.add_parser("tagadd")
     item.add_argument("file")
     item.add_argument("tags", nargs="+")
+    add_backup_argument(item)
     item = commands.add_parser("tagremove")
     item.add_argument("file")
     item.add_argument("tags", nargs="+")
+    add_backup_argument(item)
     item = commands.add_parser("metadatacopy")
     item.add_argument("source")
     item.add_argument("target")
+    add_backup_argument(item)
     item = commands.add_parser(
         "remux",
         description=(
@@ -279,15 +288,15 @@ def command_main(argv: Sequence[str]) -> int:
     elif args.command == "fix":
         fix_extensions(args.path, dry_run=args.dry_run)
     elif args.command == "gpsset":
-        edit_file(args.file, Overrides(gps=args.coordinates))
+        edit_file(args.file, Overrides(gps=args.coordinates), backup=args.backup)
     elif args.command == "dateset":
-        edit_file(args.file, Overrides(date=args.capturedate))
+        edit_file(args.file, Overrides(date=args.capturedate), backup=args.backup)
     elif args.command == "tagadd":
-        edit_file(args.file, Overrides(tagadd=args.tags))
+        edit_file(args.file, Overrides(tagadd=args.tags), backup=args.backup)
     elif args.command == "tagremove":
-        edit_file(args.file, Overrides(tagremove=args.tags))
+        edit_file(args.file, Overrides(tagremove=args.tags), backup=args.backup)
     elif args.command == "metadatacopy":
-        metadata_copy(args.source, args.target)
+        metadata_copy(args.source, args.target, backup=args.backup)
     elif args.command == "verify":
         verify_files(
             args.source,

@@ -172,6 +172,7 @@ class PreservationTestCase(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
     def use(self, name: str, data: bytes, donor: bytes | None = None) -> None:
         for path in self.root.iterdir():
@@ -182,10 +183,12 @@ class PreservationTestCase(unittest.TestCase):
         self.donor.write_bytes(data if donor is None else donor)
 
     def run_command(self, command: str) -> None:
+        # Without a backup, any extra file in the directory is a leftover.
         if command == "edit":
-            operations.edit_file(self.path, metadata.Overrides(tagadd=["archive/test"]))
+            overrides = metadata.Overrides(tagadd=["archive/test"])
+            operations.edit_file(self.path, overrides, backup=False)
         else:
-            operations.metadata_copy(self.donor, self.path)
+            operations.metadata_copy(self.donor, self.path, backup=False)
 
     def assert_refused(self, damage: Damage) -> None:
         """Damage the prepared file after the real write, for an edit and for a copy."""

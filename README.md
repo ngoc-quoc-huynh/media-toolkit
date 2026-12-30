@@ -30,6 +30,7 @@ make install
 | Edit metadata             | `media [FILE] [-g LAT,LON] [-d DATE] [-t TAG]... [-x TAG]... [-T TAG]... [-C] [-m append\|replace]` |
 | Rotate an image           | `media IMAGE -r\|--rotate 0\|-90\|90\|180`                                                          |
 | Copy metadata             | `media -c SOURCE TARGET` or `media metadatacopy SOURCE TARGET`                                      |
+| Edit without a backup     | add `--no-backup` to any edit, rotation, or metadata copy                                           |
 | Remux without re-encoding | `media remux [FILE_OR_DIRECTORY] [OUTPUT] [-r\|--rotate 0\|-90\|90\|180] [--force]`                 |
 | Convert video to HEVC     | `media hevc [FILE_OR_DIRECTORY] [OUTPUT] [-r source\|1080p] [--force]`                              |
 | Verify an output          | `media verify SOURCE OUTPUT [--mode MODE] [--rotate 0\|-90\|90\|180]`                               |
@@ -58,6 +59,7 @@ media IMG_002.jpg -x activities/bouldering
 media IMG_002.jpg -C
 media -g "51.036703,12.109936" -t context/friends
 media -c source.mp4 target.mp4
+media IMG_002.jpg -t context/friends --no-backup
 media validate
 media validate VID_20260509_215218.mp4
 media validate --no-move-failed
@@ -106,6 +108,13 @@ Explicit file inputs can still process filenames ending in `_hevc` or `_remux`.
 Metadata changes without `FILE` apply to supported files directly in the current directory. This does not recurse into
 subdirectories. Multi-file edits report each updated path, then a count and elapsed-time summary, only after the whole
 batch is published successfully. Dates without a time are stored at noon. Explicit MP4/MOV times are interpreted as UTC.
+
+Edits, image rotations, and metadata copies keep the original in a `backup/` subdirectory beside the edited file, with
+its name, contents, and modification time unchanged. An existing backup is never replaced: later edits keep the first
+original and report it. This goes by name only, so move old backups away before reusing a filename for another file.
+To undo an edit, move the backup over the edited file. Each backup takes the full size of the original until deleted;
+`--no-backup` skips it. Backups require hard-link support, so drives without it (such as exFAT) need `--no-backup` for
+metadata copies and do not support edits. `remux`, `hevc`, `validate`, and `fix` do not create backups.
 
 `media validate` checks supported files directly in the current directory, or only the supplied file. Each file must
 contain GPS coordinates; filenames do not need a timestamp. Image extensions must match the detected format;

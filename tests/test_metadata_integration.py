@@ -177,7 +177,7 @@ class MetadataIntegrationTests(unittest.TestCase):
                             self.assertEqual(
                                 METADATA.current_tags(METADATA.exif_json(path)), expected
                             )
-                        self.assertEqual(set(directory.iterdir()), set(files))
+                        self.assertEqual(set(directory.iterdir()), {*files, directory / "backup"})
 
             with (
                 mock.patch.object(SHORT.Path, "cwd", return_value=directory),
@@ -187,7 +187,7 @@ class MetadataIntegrationTests(unittest.TestCase):
                 SHORT.main(["-C"])
             for path in files:
                 self.assertEqual(METADATA.current_tags(METADATA.exif_json(path)), [])
-            self.assertEqual(set(directory.iterdir()), set(files))
+            self.assertEqual(set(directory.iterdir()), {*files, directory / "backup"})
 
     def test_video_edit_accepts_an_explicit_capture_time(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

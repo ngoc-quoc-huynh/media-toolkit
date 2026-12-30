@@ -12,8 +12,8 @@ import sys
 import tempfile
 import time
 from collections import deque
-from collections.abc import Iterable, Iterator, Sequence
-from contextlib import contextmanager
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -704,7 +704,13 @@ def publish_transforms(prepared: Sequence[PreparedTransform]) -> None:
 def default_transform_directory(source_directory: Path, mode: str) -> Iterator[Path]:
     if mode not in {"remux", "hevc"}:
         raise MediaError(f"Unsupported transform mode: {mode}")
-    directory = source_directory.resolve() / mode
+    with real_directory(source_directory.resolve() / mode, "output") as directory:
+        yield directory
+
+
+@contextmanager
+def real_directory(directory: Path, purpose: str) -> Iterator[Path]:
+    """Reuse or create a directory; after a failure, remove it again if it is new and empty."""
     created = False
     try:
         try:
@@ -714,11 +720,11 @@ def default_transform_directory(source_directory: Path, mode: str) -> Iterator[P
             pass
         identity = directory.lstat()
         if stat.S_ISLNK(identity.st_mode):
-            raise MediaError(f"Refusing a symbolic-link output directory: {directory}")
+            raise MediaError(f"Refusing a symbolic-link {purpose} directory: {directory}")
         if not stat.S_ISDIR(identity.st_mode):
-            raise MediaError(f"Output is not a directory: {directory}")
+            raise MediaError(f"{purpose.capitalize()} is not a directory: {directory}")
     except OSError as error:
-        raise MediaError(f"Could not prepare output directory: {directory}: {error}") from error
+        raise MediaError(f"Could not prepare {purpose} directory: {directory}: {error}") from error
     try:
         yield directory
     except BaseException:
@@ -845,7 +851,9 @@ def transform_directory(
             )
 
 
-def metadata_copy(source_value: str | Path, target_value: str | Path) -> None:
+def metadata_copy(
+    source_value: str | Path, target_value: str | Path, *, backup: bool = True
+) -> None:
     source = require_file(source_value, "Source")
     target = require_writable_file(target_value, "Target")
     if source == target or os.path.samefile(source, target):
@@ -869,9 +877,10 @@ def metadata_copy(source_value: str | Path, target_value: str | Path) -> None:
                 "Metadata copy verification failed:\n  - " + ERROR_LIST_SEPARATOR.join(errors)
             )
         verify_files(source, temporary, mode="copy")
-        if target.is_symlink() or file_identity(target) != target_identity:
-            raise MediaError(f"Target changed before publication: {target}")
-        os.replace(temporary, target)
+        with keep_originals({target: target_identity}) if backup else nullcontext():
+            if target.is_symlink() or file_identity(target) != target_identity:
+                raise MediaError(f"Target changed before publication: {target}")
+            os.replace(temporary, target)
         status(f"Metadata copied to: {target}", "success")
     finally:
         if temporary.exists():
@@ -1043,13 +1052,74 @@ def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
             item.temporary.unlink(missing_ok=True)
 
 
-def edit_file(path_value: str | Path, overrides: Overrides) -> None:
+@contextmanager
+def keep_originals(originals: Mapping[Path, tuple[int, int, int, int]]) -> Iterator[None]:
+    """Keep originals in backup/ while the caller replaces them; earlier backups stay as they are.
+
+    Hard links cost no copy, and hold the original before anything is published.
+    """
+    new: list[tuple[Path, Path]] = []
+    earlier: list[Path] = []
+    parent = next(iter(originals)).parent
+    with real_directory(parent / "backup", "backup") as directory:
+        try:
+            for path, identity in originals.items():
+                backup = directory / path.name
+                # Record first, so an interrupt right after the link can still remove it.
+                new.append((path, backup))
+                try:
+                    os.link(path, backup, follow_symlinks=False)
+                except FileExistsError as error:
+                    new.pop()
+                    if not stat.S_ISREG(backup.lstat().st_mode):
+                        raise MediaError(f"Backup is not a regular file: {backup}") from error
+                    earlier.append(backup)
+                    continue
+                except OSError as error:
+                    raise MediaError(
+                        f"Could not keep a backup: {path}: {error}. "
+                        "Use a drive that supports hard links."
+                    ) from error
+                if file_identity(backup) != identity:
+                    raise MediaError(f"File changed before publication: {path}")
+            yield
+        except BaseException:
+            remove_unneeded_backups(new)
+            raise
+    if new:
+        status(f"Originals kept in: {directory}", stderr=True)
+    if len(earlier) == 1:
+        status(f"Earlier backup left unchanged: {earlier[0]}", stderr=True)
+    elif earlier:
+        status(f"Earlier backups left unchanged: {len(earlier)} files in {directory}", stderr=True)
+
+
+def remove_unneeded_backups(backups: Sequence[tuple[Path, Path]]) -> None:
+    for path, backup in backups:
+        try:
+            # Remove the link only while the original is still, or again, at its own path.
+            if inode(path) == inode(backup):
+                backup.unlink()
+                continue
+        except OSError:
+            pass
+        if os.path.lexists(backup):
+            status(f"Original kept at: {backup}", "warning", stderr=True)
+
+
+def edit_file(path_value: str | Path, overrides: Overrides, *, backup: bool = True) -> None:
     prepared = prepare_edit(path_value, overrides)
-    publish_edits((prepared,))
+    try:
+        with keep_originals({prepared.path: prepared.identity}) if backup else nullcontext():
+            publish_edits((prepared,))
+    finally:
+        prepared.temporary.unlink(missing_ok=True)
     status(f"Updated: {prepared.path}", "success")
 
 
-def edit_directory(directory_value: str | Path, overrides: Overrides) -> None:
+def edit_directory(
+    directory_value: str | Path, overrides: Overrides, *, backup: bool = True
+) -> None:
     directory = Path(directory_value).expanduser().resolve()
     if not directory.is_dir():
         raise MediaError(f"Directory not found: {directory}")
@@ -1072,7 +1142,9 @@ def edit_directory(directory_value: str | Path, overrides: Overrides) -> None:
         for path in files:
             prepared.append(prepare_edit(path, overrides))
         stage(f"Publishing: {count} verified media {noun}")
-        publish_edits(prepared)
+        originals = {item.path: item.identity for item in prepared}
+        with keep_originals(originals) if backup else nullcontext():
+            publish_edits(prepared)
     finally:
         for item in prepared:
             item.temporary.unlink(missing_ok=True)

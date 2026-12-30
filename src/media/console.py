@@ -12,6 +12,7 @@ from typing import Literal, TextIO
 Tone = Literal["info", "success", "warning", "error"]
 COLORS = {"info": "36", "success": "32", "warning": "33", "error": "31"}
 OUTPUT_HELP = "Status colors are automatic in terminals; set NO_COLOR=1 to disable them."
+BACKUP_HELP = "do not keep the original in backup/ beside the edited file"
 
 
 def interactive(stream: TextIO) -> bool:

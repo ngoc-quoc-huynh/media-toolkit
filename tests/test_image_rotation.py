@@ -42,7 +42,7 @@ class ImageRotationTests(unittest.TestCase):
                 overrides = metadata.Overrides(rotation=angle)
                 with mock.patch.object(short, "edit_file") as edit:
                     short.main(["image.jpg", "-r", str(angle)])
-                edit.assert_called_once_with("image.jpg", overrides)
+                edit.assert_called_once_with("image.jpg", overrides, backup=True)
         with contextlib.redirect_stderr(io.StringIO()):
             for args in (["--rotate", "90"], ["image.jpg", "-r", "45"]):
                 with self.assertRaises(SystemExit):
@@ -184,6 +184,7 @@ class ImageRotationIntegrationTests(unittest.TestCase):
                 str(self.png),
             ]
         )
+        self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.redirect = contextlib.redirect_stdout(io.StringIO())
         self.redirect.__enter__()
         self.addCleanup(self.redirect.__exit__, None, None, None)
