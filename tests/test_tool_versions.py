@@ -23,9 +23,10 @@ class PinnedToolVersionTests(unittest.TestCase):
     """Run `make check` through `mise exec` so these resolve to the pinned tools."""
 
     def test_ffmpeg_matches_pin(self) -> None:
+        # The build "8.1.4-1" reports itself as "8.1.4-Jellyfin".
+        release = pinned("github:jellyfin/jellyfin-ffmpeg").split("-")[0]
         self.assertRegex(
-            output("ffmpeg", "-version").splitlines()[0],
-            rf"^ffmpeg version {re.escape(pinned('ffmpeg'))}\b",
+            output("ffmpeg", "-version"), rf"^ffmpeg version {re.escape(release)}-Jellyfin "
         )
 
     def test_exiftool_matches_pin(self) -> None:

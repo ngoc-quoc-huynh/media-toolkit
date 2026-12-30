@@ -6,20 +6,73 @@
     ":configMigration",
     "helpers:pinGitHubActionDigests"
   ],
-  "customManagers": [
-    {
-      "customType": "regex",
-      "description": "Update the mise version that CI installs",
-      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
-      "matchStrings": ["# renovate: mise\\s+version: \"(?<currentValue>[^\"]+)\""],
-      "depNameTemplate": "jdx/mise",
-      "datasourceTemplate": "github-releases",
-      "extractVersionTemplate": "^v(?<version>.+)$"
-    }
-  ],
   "lockFileMaintenance": {
     "enabled": true,
     "automerge": true
   },
-  "semanticCommits": "enabled"
+  "platformAutomerge": false,
+  "semanticCommits": "enabled",
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track FFmpeg releases for qt-faststart. Update the archive checksum manually.",
+      "managerFilePatterns": ["mise.toml"],
+      "matchStrings": ["\\[tools\\.\"http:qt-faststart\"\\]\\nversion = \"(?<currentValue>[^\"]+)\""],
+      "depNameTemplate": "qt-faststart",
+      "packageNameTemplate": "FFmpeg/FFmpeg",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^n(?<version>\\d+\\.\\d+(?:\\.\\d+)?)$",
+      "versioningTemplate": "loose"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the ExifTool version. Its checksums need a manual update.",
+      "managerFilePatterns": ["mise.toml"],
+      "matchStrings": ["\\[tools\\.\"http:exiftool\"\\]\\nversion = \"(?<currentValue>[^\"]+)\""],
+      "depNameTemplate": "exiftool/exiftool",
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "loose"
+    },
+    {
+      "customType": "regex",
+      "description": "Update the Bento4 version. Its checksums need a manual update.",
+      "managerFilePatterns": ["mise.toml"],
+      "matchStrings": [
+        "\\[tools\\.\"http:bento4\"\\]\\nversion = \"(?<sdk>\\d+-\\d+-\\d+)-(?<build>\\d+)\""
+      ],
+      "currentValueTemplate": "{{{replace '-' '.' sdk}}}-{{{build}}}",
+      "depNameTemplate": "axiomatic-systems/Bento4",
+      "datasourceTemplate": "github-tags",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-(?<build>\\d+)$",
+      "autoReplaceStringTemplate": "[tools.\"http:bento4\"]\nversion = \"{{{replace '[.]' '-' newValue}}}\""
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Read the build number of Jellyfin's FFmpeg. Otherwise 8.1.4-1 counts as a pre-release.",
+      "matchManagers": ["mise"],
+      "matchDepNames": ["github:jellyfin/jellyfin-ffmpeg"],
+      "extractVersion": "^v(?<version>.+)$",
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-(?<build>\\d+)$"
+    },
+    {
+      "description": "Track Gyan's FFmpeg releases for Windows, not the daily builds.",
+      "matchManagers": ["mise"],
+      "matchDepNames": ["github:GyanD/codexffmpeg"],
+      "extractVersion": "^(?<version>\\d+\\.\\d+(?:\\.\\d+)?)$",
+      "versioning": "loose"
+    },
+    {
+      "description": "Review updates of the tools that write media files.",
+      "matchDepNames": [
+        "github:jellyfin/jellyfin-ffmpeg",
+        "github:GyanD/codexffmpeg",
+        "qt-faststart",
+        "exiftool/exiftool",
+        "axiomatic-systems/Bento4"
+      ],
+      "automerge": false
+    }
+  ]
 }

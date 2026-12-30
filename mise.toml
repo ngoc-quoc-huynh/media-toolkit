@@ -1,23 +1,38 @@
-min_version = "2026.11.10"
+min_version = "2026.11.15"
 
 [settings]
-lockfile_platforms = ["macos-arm64", "linux-x64"]
+lockfile_platforms = ["macos-arm64", "linux-x64", "windows-x64"]
 
 [tool_config]
 locked = true
 
 [tools]
-ffmpeg = "9.0.1"
 python = "3.15.3"
-ruff = "0.17.7"
-uv = "0.13.15"
-"pipx:coverage" = "7.17.5"
-"pipx:mypy" = "2.4.1"
+ruff = "0.17.8"
+uv = "0.14.0"
+"pipx:coverage" = "7.18.1"
+"pipx:mypy" = "2.5.0"
+
+# The conda-forge build that `ffmpeg` installs encodes HEVC slowly on Macs.
+[tools."github:jellyfin/jellyfin-ffmpeg"]
+version = "8.1.4-1"
+os = ["macos", "linux"]
+
+[tools."github:jellyfin/jellyfin-ffmpeg".platforms]
+macos-arm64 = { asset_pattern = "*_portable_macarm64-gpl.tar.xz" }
+linux-x64 = { asset_pattern = "*_portable_linux64-gpl.tar.xz" }
+
+# Jellyfin's Windows build contains fdk-aac, whose license is incompatible with the GPL.
+[tools."github:GyanD/codexffmpeg"]
+version = "9.1"
+os = ["windows"]
+asset_pattern = "ffmpeg-*-essentials_build.zip"
 
 [tools."http:qt-faststart"]
-version = "9.0.1"
+version = "9.1"
+os = ["macos", "linux"]
 url = "https://ffmpeg.org/releases/ffmpeg-{{ version }}.tar.xz"
-checksum = "sha256:cf38e0e28c7e5605942c4a77755349b0145804a397af37eb1fb4c77cb237f635"
+checksum = "sha256:1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
 strip_components = 1
 bin_path = "bin"
 postinstall = '''
@@ -26,12 +41,15 @@ cc -O2 "$MISE_TOOL_INSTALL_PATH/tools/qt-faststart.c" -o "$MISE_TOOL_INSTALL_PAT
 '''
 
 [tools."http:exiftool"]
-version = "13.55"
+version = "13.72"
 # Older releases leave exiftool.org; SourceForge keeps every version.
 url = "https://downloads.sourceforge.net/project/exiftool/Image-ExifTool-{{ version }}.tar.gz"
-checksum = "sha256:5f4c81d34ad406538c2871ad72dbfceb5d9b412b2f16cbbeb4d712d270846667"
+checksum = "sha256:e498d841c8c8ab84829c9fc25b8efb184d8c55380330d400d4f76d5885198a3c"
 strip_components = 1
 filter_bins = "exiftool"
+
+[tools."http:exiftool".platforms]
+windows-x64 = { url = "https://downloads.sourceforge.net/project/exiftool/exiftool-{{ version }}_64.zip", checksum = "sha256:fdc7da1f6e26cac7bffbc3caf25dd75edb6d08c00054ea497036de585f2a9b77", strip_components = 0 }
 
 [tools."http:bento4"]
 version = "1-6-0-641"
@@ -41,3 +59,4 @@ bin_path = "bin"
 [tools."http:bento4".platforms]
 macos-arm64 = { url = "https://www.bok.net/Bento4/binaries/Bento4-SDK-{{ version }}.universal-apple-macosx.zip", checksum = "sha256:0570cf0dd59f362904d6f1cb472cbf4cdd37928fb0fe28e4c7f98c460e8e0ced" }
 linux-x64 = { url = "https://www.bok.net/Bento4/binaries/Bento4-SDK-{{ version }}.x86_64-unknown-linux.zip", checksum = "sha256:d48dc6b164941212e5614237b4d9aeff81d4d111ee8b1508892764078a0870e8" }
+windows-x64 = { url = "https://www.bok.net/Bento4/binaries/Bento4-SDK-{{ version }}.x86_64-microsoft-win32.zip", checksum = "sha256:6916a390f75878872594be74554b8b54ab220bb29812424441a8e1ecc9a6ac5e" }

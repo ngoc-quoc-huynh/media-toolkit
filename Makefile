@@ -20,7 +20,7 @@ coverage:
 	coverage report --show-missing --skip-covered
 
 install:
-	brew install exiftool bento4
+	brew install bento4
 	uv tool install . --force
 
 style:
