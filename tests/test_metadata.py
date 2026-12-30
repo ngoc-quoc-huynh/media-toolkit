@@ -62,6 +62,7 @@ class MetadataTests(unittest.TestCase):
         with (
             mock.patch.object(VIDEO, "exif_json", side_effect=[source, target]),
             mock.patch.object(VIDEO, "probe", return_value={}),
+            mock.patch.object(VIDEO, "compare_untouched_data", return_value=[]),
         ):
             errors = VIDEO.compare_metadata(
                 Path("source.mp4"),

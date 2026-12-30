@@ -53,7 +53,13 @@ from .mp4 import (
     validate_remux_rotation,
     validated_stream_rotation,
 )
-from .video import assert_hevc_supported, compare_metadata, verify_files
+from .preservation import copy_changes
+from .video import (
+    assert_hevc_supported,
+    compare_metadata,
+    compare_untouched_data,
+    verify_files,
+)
 from .video_args import (
     COLOR_FIELDS,
     AlreadyHevcError,
@@ -480,7 +486,7 @@ def ffmpeg_transform(
     baseline = restore_camera_atoms(source, temporary) if camera_atoms else None
     apply_overrides(temporary, overrides)
     if baseline is not None:
-        verify_final_atoms(source, temporary, baseline, overrides)
+        verify_final_atoms(temporary, baseline, overrides)
     return expected_dimensions
 
 
@@ -841,7 +847,13 @@ def metadata_copy(source_value: str | Path, target_value: str | Path) -> None:
         if source.suffix.lower() in VIDEO_EXTENSIONS and detects_camera_atoms(source):
             baseline = restore_camera_atoms(source, temporary)
         if baseline:
-            verify_final_atoms(source, temporary, baseline, Overrides())
+            verify_final_atoms(temporary, baseline, Overrides())
+        changes = copy_changes(media_kind(target), camera_atoms=baseline is not None)
+        errors = compare_untouched_data(target, temporary, changes)
+        if errors:
+            raise MediaError(
+                "Metadata copy verification failed:\n  - " + ERROR_LIST_SEPARATOR.join(errors)
+            )
         verify_files(source, temporary, mode="copy")
         if target.is_symlink() or file_identity(target) != target_identity:
             raise MediaError(f"Target changed before publication: {target}")

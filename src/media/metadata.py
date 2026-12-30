@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from .core import TOOL_READ_TIMEOUT, MediaError, media_kind, require_tool, run
-from .mp4 import Box, Mp4Layout, box_hash, direct_boxes, mp4_layout
+from .mp4 import Box, Mp4Layout, box_hash, direct_boxes, mp4_layout, restore_track_headers
 
 GPS_LATITUDE_TAG = "GPS:GPSLatitude"
 GPS_LONGITUDE_TAG = "GPS:GPSLongitude"
@@ -528,11 +528,13 @@ def apply_overrides(path: Path, overrides: Overrides) -> None:
     run(command)
 
 
-def _hash_png_chunk(stream: BinaryIO, header: bytes, size: int, digest: Any) -> tuple[int, bytes]:
+def _hash_png_chunk(
+    stream: BinaryIO, header: bytes, size: int, digest: Any, *, static: bool
+) -> tuple[int, bytes]:
     if len(header) != 8:
         raise MediaError("Truncated PNG chunk header.")
     length, kind = int.from_bytes(header[:4], "big"), header[4:]
-    if kind in {b"acTL", b"fcTL", b"fdAT"}:
+    if static and kind in {b"acTL", b"fcTL", b"fdAT"}:
         raise MediaError("APNG rotation is not supported; animation preservation is unverified.")
     remaining = length + 4  # payload and CRC
     if remaining > size - stream.tell():
@@ -550,18 +552,23 @@ def _hash_png_chunk(stream: BinaryIO, header: bytes, size: int, digest: Any) -> 
     return length, kind
 
 
-def png_preservation_hash(path: Path) -> str:
-    """Hash PNG chunks other than editable EXIF/text; refuse animation chunks."""
+def png_preservation_hash(path: Path, *, static: bool = True) -> str:
+    """Hash PNG chunks other than editable EXIF/text.
+
+    Refuse animation chunks and data behind the image, or hash them unless `static`.
+    """
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         size = os.fstat(stream.fileno()).st_size
         if stream.read(8) != b"\x89PNG\r\n\x1a\n":
             raise MediaError("Invalid PNG signature.")
         while header := stream.read(8):
-            length, kind = _hash_png_chunk(stream, header, size, digest)
+            length, kind = _hash_png_chunk(stream, header, size, digest, static=static)
             if kind == b"IEND":
-                if length or stream.tell() != size:
+                if length or (static and stream.tell() != size):
                     raise MediaError("Invalid PNG end chunk or trailing data.")
+                while data := stream.read(1024 * 1024):
+                    digest.update(data)
                 return digest.hexdigest()
     raise MediaError("Missing PNG end chunk.")
 
@@ -780,7 +787,6 @@ def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
                 "-EXIF:All=",
                 "-XMP:All=",
                 "-IPTC:All=",
-                "-ICC_Profile=",
             ]
         )
     else:
@@ -809,7 +815,6 @@ def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
                 "-EXIF:All",
                 XMP_ALL_ARGUMENT,
                 "-IPTC:All",
-                "-ICC_Profile",
                 *(f"--{tag}" for tag in IMAGE_GEOMETRY_TAGS),
             ]
         )
@@ -933,6 +938,8 @@ def restore_camera_atoms(source: Path, target: Path) -> AtomBaseline:
         if not edited.is_file() or not edited.stat().st_size:
             raise MediaError("Bento4 did not create a restored output.")
         verify_restored_camera_atoms(mp4extract, edited, atom_files, hashes, work)
+        # Bento4 rewrites an unspecified track language.
+        restore_track_headers(target, edited)
         os.replace(edited, target)
 
     return AtomBaseline(hashes, gps_groups(metadata), "Keys:CreationDate" in metadata)
@@ -963,19 +970,9 @@ def verify_final_atom_hashes(target: Path, baseline: AtomBaseline, allowed: set[
             raise MediaError(f"Final moov/{kind} differs without a relevant override.")
 
 
-def verify_final_xiaomi_values(source: Path, target: Path) -> None:
-    source_values = xiaomi_metadata_values(source)
-    target_values = xiaomi_metadata_values(target)
-    for key, value in source_values.items():
-        if target_values.get(key) != value:
-            raise MediaError(f"Final Xiaomi/Android metadata differs: {key}")
-
-
-def verify_final_atoms(
-    source: Path, target: Path, baseline: AtomBaseline, overrides: Overrides
-) -> None:
+def verify_final_atoms(target: Path, baseline: AtomBaseline, overrides: Overrides) -> None:
+    """Compare the atoms' bytes; `verify_files` compares their Xiaomi/Android values."""
     verify_final_atom_hashes(target, baseline, allowed_final_atom_changes(baseline, overrides))
-    verify_final_xiaomi_values(source, target)
 
 
 def capture_date(metadata: dict[str, Any], kind: str) -> str | None:

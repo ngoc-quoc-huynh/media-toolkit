@@ -4,43 +4,14 @@ import io
 import struct
 import tempfile
 import unittest
-import zlib
 from pathlib import Path
 from unittest import mock
 
+from helpers import PNG_SIGNATURE, png, png_chunk
+
 from media import cli, core, metadata, operations, video
 
-SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PALETTE = b"\xff\x00\x00\x00\x00\xff"
-
-
-def chunk(kind: bytes, data: bytes) -> bytes:
-    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-
-def png(
-    rendering: list[tuple[bytes, bytes]],
-    *,
-    orientation: int | None = None,
-    second_frame: bytes | None = None,
-    indexed: bool = True,
-) -> bytes:
-    data = SIGNATURE + chunk(
-        b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 3 if indexed else 2, 0, 0, 0)
-    )
-    data += b"".join(chunk(kind, value) for kind, value in rendering)
-    if orientation is not None:
-        exif = b"II" + struct.pack("<HIH", 42, 8, 1)
-        exif += struct.pack("<HHIHHI", 0x112, 3, 1, orientation, 0, 0)
-        data += chunk(b"eXIf", exif)
-    if second_frame is not None:
-        data += chunk(b"acTL", struct.pack(">II", 2, 0))
-        data += chunk(b"fcTL", struct.pack(">IIIIIHHBB", 0, 1, 1, 0, 0, 1, 10, 0, 0))
-    data += chunk(b"IDAT", zlib.compress(b"\0\0" if indexed else b"\0\xff\0\0"))
-    if second_frame is not None:
-        data += chunk(b"fcTL", struct.pack(">IIIIIHHBB", 1, 1, 1, 0, 0, 1, 10, 0, 0))
-        data += chunk(b"fdAT", struct.pack(">I", 2) + zlib.compress(second_frame))
-    return data + chunk(b"IEND", b"")
 
 
 class PngChunkTests(unittest.TestCase):
@@ -55,9 +26,11 @@ class PngChunkTests(unittest.TestCase):
         expected = metadata.png_preservation_hash(self.path)
         for kind in (b"eXIf", b"iTXt", b"tEXt", b"zTXt"):
             with self.subTest(kind=kind):
-                self.path.write_bytes(original[:-12] + chunk(kind, b"metadata") + original[-12:])
+                self.path.write_bytes(
+                    original[:-12] + png_chunk(kind, b"metadata") + original[-12:]
+                )
                 self.assertEqual(metadata.png_preservation_hash(self.path), expected)
-        self.path.write_bytes(original[:-12] + chunk(b"vpAg", b"unknown") + original[-12:])
+        self.path.write_bytes(original[:-12] + png_chunk(b"vpAg", b"unknown") + original[-12:])
         self.assertNotEqual(metadata.png_preservation_hash(self.path), expected)
 
     def test_malformed_png_fails_closed(self) -> None:
@@ -67,8 +40,8 @@ class PngChunkTests(unittest.TestCase):
             original[:10],
             original[:-1],
             original[:-12],
-            SIGNATURE + struct.pack(">I", 0xFFFFFFFF) + b"IDAT",
-            original[:-12] + chunk(b"IEND", b"bad"),
+            PNG_SIGNATURE + struct.pack(">I", 0xFFFFFFFF) + b"IDAT",
+            original[:-12] + png_chunk(b"IEND", b"bad"),
             original + b"trailer",
         ):
             with self.subTest(data=data), self.assertRaises(core.MediaError):
@@ -77,7 +50,7 @@ class PngChunkTests(unittest.TestCase):
 
     def test_large_chunks_are_hashed_completely(self) -> None:
         original = png([(b"PLTE", PALETTE)])
-        data = original[:-12] + chunk(b"vpAg", b"x" * (1024 * 1024 + 1)) + original[-12:]
+        data = original[:-12] + png_chunk(b"vpAg", b"x" * (1024 * 1024 + 1)) + original[-12:]
         self.path.write_bytes(data)
         self.assertEqual(
             metadata.png_preservation_hash(self.path), hashlib.sha256(data[8:]).hexdigest()
@@ -85,7 +58,7 @@ class PngChunkTests(unittest.TestCase):
 
     def test_animation_chunks_are_refused_even_with_png_mime(self) -> None:
         for kind in (b"acTL", b"fcTL", b"fdAT"):
-            self.path.write_bytes(SIGNATURE + chunk(kind, b""))
+            self.path.write_bytes(PNG_SIGNATURE + png_chunk(kind, b""))
             with (
                 mock.patch.object(
                     metadata, "exif_json", return_value={"File:Main:MIMEType": "image/png"}

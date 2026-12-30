@@ -1,7 +1,10 @@
 import struct
 import subprocess
 import tempfile
+import zlib
 from pathlib import Path
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def box(kind: bytes, payload: bytes = b"", *, extended: bool = False) -> bytes:
@@ -14,6 +17,35 @@ def box(kind: bytes, payload: bytes = b"", *, extended: bool = False) -> bytes:
 def pad_mp4(path: Path, total_size: int = 64 * 1024) -> None:
     with path.open("ab") as handle:
         handle.write(box(b"free", b"\0" * (total_size - 8)))
+
+
+def png_chunk(kind: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+
+def png(
+    rendering: list[tuple[bytes, bytes]],
+    *,
+    orientation: int | None = None,
+    second_frame: bytes | None = None,
+    indexed: bool = True,
+) -> bytes:
+    data = PNG_SIGNATURE + png_chunk(
+        b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 3 if indexed else 2, 0, 0, 0)
+    )
+    data += b"".join(png_chunk(kind, value) for kind, value in rendering)
+    if orientation is not None:
+        exif = b"II" + struct.pack("<HIH", 42, 8, 1)
+        exif += struct.pack("<HHIHHI", 0x112, 3, 1, orientation, 0, 0)
+        data += png_chunk(b"eXIf", exif)
+    if second_frame is not None:
+        data += png_chunk(b"acTL", struct.pack(">II", 2, 0))
+        data += png_chunk(b"fcTL", struct.pack(">IIIIIHHBB", 0, 1, 1, 0, 0, 1, 10, 0, 0))
+    data += png_chunk(b"IDAT", zlib.compress(b"\0\0" if indexed else b"\0\xff\0\0"))
+    if second_frame is not None:
+        data += png_chunk(b"fcTL", struct.pack(">IIIIIHHBB", 1, 1, 1, 0, 0, 1, 10, 0, 0))
+        data += png_chunk(b"fdAT", struct.pack(">I", 2) + zlib.compress(second_frame))
+    return data + png_chunk(b"IEND", b"")
 
 
 def make_heic(path: Path, width: int, height: int) -> None:

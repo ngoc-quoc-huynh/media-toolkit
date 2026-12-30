@@ -88,6 +88,7 @@ class XiaomiTemporaryTests(unittest.TestCase):
                 mock.patch.object(metadata, "camera_edit_commands", return_value=[]),
                 mock.patch.object(metadata, "run", side_effect=edit),
                 mock.patch.object(metadata, "verify_restored_camera_atoms"),
+                mock.patch.object(metadata, "restore_track_headers"),
             ):
                 metadata.restore_camera_atoms(source, target)
             self.assertEqual(target.read_bytes(), b"restored")

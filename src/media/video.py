@@ -6,6 +6,7 @@ video_timing, video_compare, metadata_compare, and video_args.
 
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,13 @@ from .mp4 import (
     validate_remux_rotation,
     validated_stream_rotation,
     video_edit_duration,
+)
+from .preservation import (
+    PermittedChanges,
+    UnsupportedLayoutError,
+    compare_stored_blocks,
+    compare_unrequested_tags,
+    edit_changes,
 )
 from .video_args import (
     HEVC_SOURCE_PIXEL_FORMATS,
@@ -283,6 +291,10 @@ def _compare_video_file_metadata(
     probes: ProbePair | None = None,
     track_map: Mapping[int, int] | None = None,
 ) -> list[str]:
+    if mode == "edit":
+        # The stored bytes prove the media; still refuse a result FFprobe cannot read.
+        probe(target)
+        return []
     source_probe, target_probe = (probe(source), probe(target)) if probes is None else probes
     if mode not in {"hevc", "remux", "verify"}:
         return []
@@ -301,6 +313,25 @@ def _compare_video_file_metadata(
             errors.append("Output is not faststart")
         errors.extend(compare_track_headers(source, target, track_map))
     return errors
+
+
+def compare_untouched_data(source: Path, target: Path, changes: PermittedChanges) -> list[str]:
+    """Compare everything in `source` that a metadata write must leave as it is."""
+    errors = compare_unrequested_tags(source, target, changes)
+    try:
+        differences = compare_stored_blocks(source, target, changes)
+        if not differences or not changes.repacked:
+            return errors + differences
+    except UnsupportedLayoutError:
+        if media_kind(source) == "image":
+            raise
+    # Verify an unusual or repacked video container like a remux instead.
+    errors.extend(
+        _compare_video_probe_metadata(
+            source, target, probe(source), probe(target), "remux", None, False, None
+        )
+    )
+    return errors + compare_track_headers(source, target)
 
 
 def compare_metadata(
@@ -328,6 +359,9 @@ def compare_metadata(
     image_rotation = overrides.rotation if expected_rotation is None else expected_rotation
     if kind == "image" and image_rotation is not None:
         errors.extend(compare_image_rotation(source, target, image_rotation, overrides))
+    if mode == "edit" or (kind == "image" and image_rotation is not None):
+        changes = edit_changes(replace(overrides, rotation=image_rotation))
+        errors.extend(compare_untouched_data(source, target, changes))
     if kind == "video":
         errors.extend(
             _compare_video_file_metadata(

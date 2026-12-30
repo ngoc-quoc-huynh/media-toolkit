@@ -133,7 +133,11 @@ renames. Renaming requires hard-link support; an abrupt interruption may leave b
 ## Safety and preservation
 
 - Images preserve EXIF, XMP, IPTC, ICC, GPS, dates, camera data, and archive tags.
-- Metadata copy keeps the target image's display orientation and dimensions.
+- Metadata copy keeps the target image's display orientation, dimensions, and color profile.
+- Edits and copies are refused when anything beyond the requested metadata changed. Verification compares every
+  other stored part of the file: image data, palette, transparency, color, and trailing data in images; media data,
+  timing, and track headers in videos. A video stored in a way this cannot describe, or repacked by Bento4, is
+  verified packet by packet instead; such an image is refused.
 - Image `--rotate` edits one file atomically without re-encoding: `-90` is clockwise, `90` counter-clockwise,
   `180` upside down, and `0` clears rotation. These are absolute angles, not added turns. JPEG, PNG, WebP, and HEIC
   use orientation metadata; viewers must honor it. Verification checks encoded image data, stored dimensions,

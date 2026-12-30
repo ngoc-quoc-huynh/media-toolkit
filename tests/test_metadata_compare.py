@@ -154,6 +154,7 @@ class OtherMetadataComparisonTests(unittest.TestCase):
         values = {
             Path("s.mp4"): {"Keys:XiaomiModel": "A"},
             Path("t.mp4"): {"Keys:XiaomiModel": "B"},
+            Path("missing.mp4"): {},
         }
         with mock.patch.object(
             COMPARE, "xiaomi_metadata_values", side_effect=lambda path, _: values[path]
@@ -161,10 +162,11 @@ class OtherMetadataComparisonTests(unittest.TestCase):
             self.assertEqual(
                 COMPARE.compare_xiaomi_metadata(Path("s.mp4"), Path("s.mp4"), {}, {}), []
             )
-            self.assertEqual(
-                COMPARE.compare_xiaomi_metadata(Path("s.mp4"), Path("t.mp4"), {}, {}),
-                ["Xiaomi/Android metadata differs"],
-            )
+            for target in ("t.mp4", "missing.mp4"):
+                self.assertEqual(
+                    COMPARE.compare_xiaomi_metadata(Path("s.mp4"), Path(target), {}, {}),
+                    ["Xiaomi/Android metadata differs"],
+                )
 
 
 if __name__ == "__main__":

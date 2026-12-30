@@ -133,24 +133,6 @@ class FinalXiaomiVerificationTests(TemporaryDirectoryTestCase):
             METADATA.verify_final_atom_hashes(target, baseline, set())
         METADATA.verify_final_atom_hashes(target, baseline, {"udta"})
 
-    def test_changed_or_missing_xiaomi_value_is_refused(self) -> None:
-        source = {"Keys:AndroidVersion": "14", "Keys:XiaomiModel": "A"}
-        for case, target in (
-            ("changed", {"Keys:AndroidVersion": "14", "Keys:XiaomiModel": "B"}),
-            ("missing", {"Keys:AndroidVersion": "14"}),
-        ):
-            values = {Path("source.mp4"): source, Path("target.mp4"): target}
-            with (
-                self.subTest(case),
-                mock.patch.object(
-                    METADATA, "xiaomi_metadata_values", side_effect=values.__getitem__
-                ),
-                self.assertRaisesRegex(
-                    MediaError, "Final Xiaomi/Android metadata differs: Keys:XiaomiModel"
-                ),
-            ):
-                METADATA.verify_final_xiaomi_values(Path("source.mp4"), Path("target.mp4"))
-
     def test_xiaomi_values_are_read_only_when_xiaomi_keys_exist(self) -> None:
         with mock.patch.object(METADATA, "exif_json", return_value={"EXIF:Make": "Canon"}) as exif:
             self.assertEqual(METADATA.xiaomi_metadata_values(Path("x.mp4")), {})
