@@ -153,6 +153,15 @@ def _compare_video_frame_count(source: dict[str, Any], target: dict[str, Any]) -
     return []
 
 
+def _states_implied_range(source: dict[str, Any], target: dict[str, Any]) -> bool:
+    """YUV video without a color range is limited, and HEVC output always states its range."""
+    return (
+        source.get("color_range") in {None, "unknown"}
+        and target.get("color_range") == "tv"
+        and str(source.get("pix_fmt")).startswith(("yuv420p", "nv12", "nv21", "p010"))
+    )
+
+
 def _compare_probe_video_stream(
     position: int,
     source: dict[str, Any],
@@ -165,6 +174,8 @@ def _compare_probe_video_stream(
     errors: list[str] = []
     for name in COLOR_FIELDS:
         value = source.get(name)
+        if name == "color_range" and mode == "hevc" and _states_implied_range(source, target):
+            continue
         if target.get(name) != value:
             errors.append(f"Video stream {position} {name} differs: {value} -> {target.get(name)}")
     source_dimensions = effective_dimensions(source)

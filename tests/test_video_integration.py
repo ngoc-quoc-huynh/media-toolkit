@@ -779,6 +779,38 @@ class VideoIntegrationTests(unittest.TestCase):
                 )
             self.assertEqual(list(Path(temporary).iterdir()), [source])
 
+    def test_hevc_accepts_a_source_without_a_color_range(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "source.mp4"
+            output = Path(temporary) / "output.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc2=size=64x48:rate=5",
+                    "-t",
+                    "1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    str(source),
+                ],
+                check=True,
+            )
+            pad_mp4(source)
+            self.assertNotIn("color_range", VIDEO_PROBE.probe(source)["streams"][0])
+            OPERATIONS.transform(
+                source, output, mode="hevc", overrides=METADATA.Overrides(), force=False
+            )
+            self.assertEqual(VIDEO_PROBE.probe(output)["streams"][0]["color_range"], "tv")
+
     def test_hevc_conversion_preserves_variable_frame_timing(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary) / "source.mp4"

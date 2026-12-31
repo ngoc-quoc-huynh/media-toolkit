@@ -135,6 +135,24 @@ class ProbeMismatchTests(unittest.TestCase):
                 )
                 self.assertIn(message, errors)
 
+    def test_hevc_may_only_state_the_implied_limited_color_range(self) -> None:
+        for mode, pixel_format, before, after, accepted in (
+            ("hevc", "yuv420p", None, "tv", True),
+            ("hevc", "yuv420p", "unknown", "tv", True),
+            ("hevc", "yuv420p", None, "pc", False),
+            ("hevc", "yuv420p", "pc", "tv", False),
+            ("hevc", "gray", None, "tv", False),
+            ("remux", "yuv420p", None, "tv", False),
+        ):
+            with self.subTest(mode=mode, pixel_format=pixel_format, before=before, after=after):
+                source, target = source_probe(), source_probe()
+                video(source)["pix_fmt"] = pixel_format
+                if before is not None:
+                    video(source)["color_range"] = before
+                video(target)["color_range"] = after
+                errors = VIDEO_COMPARE.compare_video_probes(source, target, mode)
+                self.assertEqual(not any("color_range" in error for error in errors), accepted)
+
     def test_malformed_display_matrix_is_reported_not_raised(self) -> None:
         target = changed(lambda p: video(p).update(side_data_list=MALFORMED_MATRIX))
         errors = VIDEO_COMPARE.compare_video_probes(

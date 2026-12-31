@@ -25,4 +25,5 @@ First release with downloads for Mac (Apple Silicon) and Windows (x64). They inc
 ### Fixed
 
 - Adding a tag no longer fails if the same command removes another tag or the file already has it.
+- `media hevc` no longer fails on some videos with missing color information.
 - Hidden control characters in file names can no longer affect your terminal.
