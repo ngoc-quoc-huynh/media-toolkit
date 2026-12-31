@@ -133,11 +133,15 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("source", metavar="SOURCE", help="file to copy from")
     item.add_argument("target", metavar="TARGET", help="file to change")
     add_backup_argument(item)
+    conversion_help = (
+        "If an output already exists, no videos are converted unless you use --force. "
+        "If a video fails during conversion, the others continue and the exit code is 1. "
+        "Data tracks that cannot be copied, such as GoPro fdsc, are left out with a warning."
+    )
     item = command(
         "remux",
         "In a folder, videos that are already faststart are skipped unless you change "
-        "their details or rotation, and a failed video does not stop the others. "
-        "Data tracks that cannot be copied, such as GoPro fdsc, are left out with a warning.",
+        "their details or rotation. " + conversion_help,
     )
     item.add_argument(
         "input",
@@ -163,9 +167,8 @@ def build_parser() -> argparse.ArgumentParser:
     add_override_arguments(item)
     item = command(
         "hevc",
-        "In a folder, videos that are already HEVC are skipped unless -r scales them down, "
-        "and a failed video does not stop the others. "
-        "Data tracks that cannot be copied, such as GoPro fdsc, are left out with a warning.",
+        "In a folder, videos that are already HEVC are skipped unless -r scales them down. "
+        + conversion_help,
     )
     item.add_argument(
         "input",
@@ -230,7 +233,7 @@ def command_main(argv: Sequence[str]) -> int:
         if source.is_dir():
             if args.output is not None:
                 raise MediaError("OUTPUT only works with a single video, not with a folder.")
-            transform_directory(
+            return transform_directory(
                 source,
                 mode=args.command,
                 overrides=overrides_from_args(args),
@@ -242,7 +245,6 @@ def command_main(argv: Sequence[str]) -> int:
                 ),
                 rotation=args.rotate if args.command == "remux" else None,
             )
-            return 0
         if args.output is None:
             source = require_file(source, "Source")
             if media_kind(source) != "video":

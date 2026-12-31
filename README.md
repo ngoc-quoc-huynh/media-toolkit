@@ -135,7 +135,10 @@ exists, add `--force` to replace it. Both commands also accept the GPS, date and
 
 **Convert a whole folder:** use a folder instead of a file, such as `media hevc ./videos`. This leaves
 out subfolders, symbolic links and names ending in `_hevc` or `_remux`. It also skips videos that need
-no work. A failed video does not stop the others, so **read the summary at the end**.
+no work.
+
+If an output already exists, `media` stops before converting any videos unless you use `--force`.
+If one conversion fails, `media` continues with the other videos. **Check the summary at the end.**
 
 ```text
 Summary: 12 created | 3 skipped | 1 failed

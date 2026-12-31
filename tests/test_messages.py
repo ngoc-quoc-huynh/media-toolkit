@@ -84,6 +84,7 @@ class MessageTests(unittest.TestCase):
         result = media("hevc", self.directory)
         failure = next(line for line in result.stderr.splitlines() if line.startswith("Failed: "))
         self.assertEqual(failure.count(str(broken)), 1)
+        self.assertEqual(result.returncode, 1)
 
     def test_locked_folder_is_named_once_without_an_error_number(self) -> None:
         video = self.video("clip.mp4", "-pix_fmt", "yuv420p")

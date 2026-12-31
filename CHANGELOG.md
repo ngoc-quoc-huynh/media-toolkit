@@ -14,6 +14,7 @@ First release with downloads for Mac (Apple Silicon) and Windows (x64). They inc
   `5 updated | 2 unchanged`.
 - `media FILE` and `media inspect FILE` show a short list in plain words. Add `--all` to
   `media inspect` for everything.
+- Converting a folder returns exit code 1 if a video failed, instead of 0.
 
 ### Added
 

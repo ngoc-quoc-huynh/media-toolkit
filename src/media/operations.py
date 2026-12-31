@@ -765,7 +765,8 @@ def transform_directory(
     force: bool,
     max_long_edge: int | None = None,
     rotation: int | None = None,
-) -> None:
+) -> int:
+    """Convert every video in a folder; return the exit code, which is 1 if a video failed."""
     requested = Path(directory_value).expanduser()
     reject_reparse_parents(requested)
     if is_link(requested):
@@ -876,6 +877,7 @@ def transform_directory(
                 f"elapsed {format_elapsed(time.monotonic() - started)}{saved}",
                 "warning" if failures else "success",
             )
+    return 1 if failures else 0
 
 
 def metadata_copy(

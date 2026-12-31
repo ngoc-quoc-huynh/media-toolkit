@@ -155,12 +155,7 @@ class DirectoryTransformTests(unittest.TestCase):
             return self.prepare(source, target, **kwargs)
 
         with mock.patch.object(operations, "prepare_transform", side_effect=prepare):
-            operations.transform_directory(
-                self.root,
-                mode="hevc",
-                overrides=Overrides(),
-                force=False,
-            )
+            self.assertEqual(cli.main(["hevc", str(self.root)]), 1)
         self.assertEqual((self.root / "hevc" / "a.mp4").read_bytes(), b"encoded")
         self.assertFalse((self.root / "hevc" / "b.MOV").exists())
         self.assertIn("verification failed", self.stderr.getvalue())
