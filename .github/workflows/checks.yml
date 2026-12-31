@@ -35,7 +35,7 @@ jobs:
           persist-credentials: false
 
       - name: Install project tools
-        uses: jdx/mise-action@f5be966e4a917d54244728e6a5fdcd1d93a35e6c # v5
+        uses: jdx/mise-action@186c1e6956aee58542de6e7351b962c1cfdb5f59 # v5
         with:
           # renovate: mise
           version: "2026.11.16"
