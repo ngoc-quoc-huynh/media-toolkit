@@ -14,6 +14,8 @@ First release with downloads for Mac (Apple Silicon) and Windows (x64). They inc
 
 ### Added
 
+- `media --update` checks for a new version and offers to install it. The Mac and Windows downloads
+  also check once a day and ask before installing.
 - Folder conversions show the current file and a percentage.
 
 ### Changed

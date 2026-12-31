@@ -31,9 +31,13 @@ def build_parser() -> argparse.ArgumentParser:
   media verify SOURCE OUTPUT"""
         + "\n\n"
         + OUTPUT_HELP
-        + "\nMulti-file edits end with an updated-file count and elapsed time after publication.",
+        + "\nMulti-file edits end with an updated-file count and elapsed time after publication."
+        + "\nSet MEDIA_NO_UPDATE_CHECK=1 to turn off the daily check for a new version.",
     )
     parser.add_argument("--version", action="version", version=VERSION_LABEL)
+    parser.add_argument(
+        "--update", action="store_true", help="check for a new version and install it"
+    )
     parser.add_argument("file", nargs="?")
     parser.add_argument("-g", "--gps")
     parser.add_argument(
@@ -78,6 +82,8 @@ def _validate_args(
     *,
     editing: bool,
 ) -> None:
+    if args.update:
+        parser.error("use --update on its own")
     if args.rotate is not None and args.file is None:
         parser.error("--rotate requires an image FILE")
     if args.tag_mode and not args.tag:

@@ -9,10 +9,10 @@ import winreg
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
+from unittest.mock import patch
 
-from media import VERSION_LABEL, __version__
+from media import VERSION_LABEL, __version__, updates
 
-INSTALLER = "media-toolkit-windows-x64-setup.exe"
 TOOLS = tomllib.loads(Path("mise.toml").read_text())["tools"]
 SILENT = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
 
@@ -68,24 +68,40 @@ def main() -> None:
         sys.exit("Use a clean Windows GitHub runner.")
     original = user_path()
     expected = f"{original};{app}" if original else str(app)
-    setup = [Path("dist").resolve() / INSTALLER, *SILENT]
+    setup = [Path("dist").resolve() / updates.WINDOWS_ASSET, *SILENT]
     subprocess.run(setup, check=True, timeout=300)
     assert user_path() == expected
     command = shutil.which("media", path=winreg.ExpandEnvironmentStrings(expected))
     assert command and Path(command) == app / "media.exe"
     smoke(app)
 
-    # Updating while the command runs must work and leave the PATH unchanged.
-    with (app / "media.exe").open("rb"):
-        subprocess.run(setup, check=True, timeout=300)
+    # Simulate an older installation without building a second installer.
+    old = (app / f"runtime-{__version__}").rename(app / "runtime-0.0.0")
+    package = old / "bin/Lib/media/__init__.py"
+    package.write_text(package.read_text().replace(__version__, "0.0.0"))
+    version = app / "version.txt"
+    version.write_text("0.0.0")
+    with version.open("rb"):
+        assert subprocess.run(setup, check=False, timeout=300).returncode != 0
+    reported = subprocess.check_output([app / "media.exe", "--version"])
+    assert reported.strip() == b"Media Toolkit 0.0.0"
+
+    def copy_setup(version: str, digest: str, archive: Path) -> None:
+        shutil.copyfile(setup[0], archive)
+
+    with (
+        (app / "media.exe").open("rb"),
+        patch.object(updates, "__version__", "0.0.0"),
+        patch.object(updates, "download", copy_setup),
+    ):
+        updates.install(old, __version__, "")
     assert user_path() == expected
     smoke(app)
 
-    with (app / "version.txt").open("rb"):
-        assert subprocess.run(setup, check=False, timeout=300).returncode != 0
-    smoke(app)
+    shutil.rmtree(old)
     keep = app / "unrelated.txt"
     keep.write_text("keep")
+    (app / updates.LAST_CHECK).touch()
     subprocess.run([app / "unins000.exe", *SILENT], check=True, timeout=120)
     deadline = monotonic() + 30
     while (app / "unins000.exe").exists() and monotonic() < deadline:

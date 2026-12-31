@@ -12,8 +12,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from media import VERSION_LABEL, __version__
+from media.updates import MACOS_ASSET as ARCHIVE
 
-ARCHIVE = "media-toolkit-macos-arm64.tar.gz"
 LAUNCHER = f"""#!/bin/sh
 root=$(/usr/bin/dirname "$0") || exit 1
 exec "$root/runtime-{__version__}/bin/python3" -I -S -B -c \\

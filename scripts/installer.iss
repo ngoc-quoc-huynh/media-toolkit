@@ -24,6 +24,9 @@ Source: "{#App}\runtime-{#Version}\*"; DestDir: "{app}\runtime-{#Version}"; Flag
 Source: "{#App}\media.exe"; DestDir: "{app}"; Flags: onlyifdoesntexist
 Source: "{#App}\version.txt"; DestDir: "{app}"; Flags: ignoreversion
 
+[UninstallDelete]
+Type: files; Name: "{app}\.last-update-check"
+
 [Code]
 const
   Settings = 'Software\Media Toolkit';

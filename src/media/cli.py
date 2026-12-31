@@ -23,6 +23,7 @@ from .operations import (
     transform_directory,
     validate_archive,
 )
+from .updates import daily_check, update
 from .video import verify_files
 from .video_args import HEVC_RESOLUTIONS, resolution_max_long_edge
 
@@ -313,6 +314,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments and arguments[0] in COMMAND_NAMES:
         return command_main(arguments)
+    if arguments == ["--update"]:
+        update()
+        return 0
     from . import short
 
     short.main(arguments)
@@ -321,7 +325,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def entrypoint() -> int:
     try:
-        return main()
+        result = main()
+        if result == 0 and sys.argv[1:] != ["--update"]:
+            daily_check()
+        return result
     except BrokenPipeError:
         # Output was closed early (e.g. `media inspect FILE | head`). Point stdout at devnull so
         # the interpreter's final flush cannot fail again, and exit quietly.

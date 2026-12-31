@@ -7,8 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from media import __version__
+from media.updates import WINDOWS_ASSET as INSTALLER
 
-INSTALLER = "media-toolkit-windows-x64-setup"
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -103,12 +103,12 @@ def main() -> None:
                 f"/DVersion={__version__}",
                 f"/DApp={work}",
                 f"/O{work}",
-                f"/F{INSTALLER}",
+                f"/F{Path(INSTALLER).stem}",
                 ROOT / "scripts/installer.iss",
             ],
             check=True,
         )
-        (work / f"{INSTALLER}.exe").replace(dist / f"{INSTALLER}.exe")
+        (work / INSTALLER).replace(dist / INSTALLER)
 
 
 if __name__ == "__main__":

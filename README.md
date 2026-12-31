@@ -196,8 +196,11 @@ GPS, dates or tags that you changed while converting show up as differences.
 
 ## Update or remove
 
-| | Update | Remove |
-| --- | --- | --- |
-| **Windows** | Download and run the new setup. To go back, run the previous one. | Uninstall **Media Toolkit** in **Settings → Apps**. |
-| **macOS** | Move `~/Applications/Media Toolkit` to the Trash, then repeat [step 1](#macos-apple-silicon). | Move the folder to the Trash and delete its line from `~/.zshrc`. |
-| **Source** | Pull the changes, then run `mise install` and `uv tool install . --force`. | Run `uv tool uninstall media`. |
+`media` checks GitHub for updates once a day and asks before installing.
+Set `MEDIA_NO_UPDATE_CHECK=1` to turn off the daily check. To check now, run `media --update`.
+
+To remove `media`:
+
+- **Windows:** uninstall **Media Toolkit** in **Settings → Apps**.
+- **macOS:** move `~/Applications/Media Toolkit` to the Trash and delete its line from `~/.zshrc`.
+- **Source:** run `uv tool uninstall media`.
