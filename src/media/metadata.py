@@ -442,6 +442,9 @@ def exif_write_base() -> list[str]:
         "-P",
         "-api",
         "LargeFileSupport=1",
+        # Since 13.60 ExifTool otherwise skips a damaged section and writes the others.
+        "-api",
+        "StrictWrite=1",
     ]
 
 

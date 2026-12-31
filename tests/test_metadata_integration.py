@@ -6,12 +6,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import png
+from helpers import make_heic, png
 
 import media.metadata as METADATA
 import media.operations as OPERATIONS
 import media.short as SHORT
 import media.video as VIDEO
+from media.core import MediaError
 
 
 class MetadataIntegrationTests(unittest.TestCase):
@@ -123,6 +124,22 @@ class MetadataIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 METADATA.camera_values(metadata), METADATA.camera_values(METADATA.exif_json(source))
             )
+
+    def test_an_edit_is_refused_when_one_metadata_section_cannot_be_written(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            image = Path(temporary) / "image.heic"
+            make_heic(image, 64, 48)
+            subprocess.run(
+                ["exiftool", "-q", "-overwrite_original", "-Make=Camera", str(image)], check=True
+            )
+            data = bytearray(image.read_bytes())
+            entry_count = data.index(b"MM\0*") + 8
+            data[entry_count : entry_count + 2] = b"\xff\xff"
+            image.write_bytes(data)
+            overrides = METADATA.Overrides(gps="51.5,12.25", tagadd=["new"])
+            with self.assertRaisesRegex(MediaError, "Truncated IFD0 directory"):
+                METADATA.apply_overrides(image, overrides)
+            self.assertEqual(image.read_bytes(), data)
 
     def test_added_tags_go_last_when_other_tags_are_removed_or_repeated(self) -> None:
         cases = (
