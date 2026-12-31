@@ -26,6 +26,12 @@ class MediaError(RuntimeError):
     pass
 
 
+def exiftool_input(arguments: Sequence[str]) -> str:
+    """One argument per line, escaped so that ExifTool reads back exactly the same text."""
+    escapes = str.maketrans({"\\": r"\\", "\n": r"\n", "\r": r"\r"})
+    return "".join(f"#[CSTR]{argument.translate(escapes)}\n" for argument in arguments)
+
+
 def run(
     command: Sequence[str],
     *,
@@ -34,9 +40,15 @@ def run(
     cwd: Path | None = None,
     timeout: float | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    arguments, standard_input = list(command), None
+    if WINDOWS and Path(command[0]).stem == "exiftool":
+        # ExifTool reads its Windows command line in the system code page, but its input in UTF-8.
+        arguments = [command[0], "-charset", "filename=utf8", "-@", "-"]
+        standard_input = exiftool_input(command[1:])
     try:
         result = subprocess.run(
-            list(command),
+            arguments,
+            input=standard_input,
             check=False,
             text=True,
             encoding="utf-8",

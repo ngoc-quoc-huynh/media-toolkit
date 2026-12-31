@@ -1,6 +1,9 @@
 """Synthetic platform and executable-discovery safety checks."""
 
+import contextlib
+import io
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -8,7 +11,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from helpers import png
+
 import media.core as core
+import media.metadata as metadata
 import media.operations as operations
 import media.video_probe as video_probe
 
@@ -33,6 +39,27 @@ class ToolDiscoveryTests(unittest.TestCase):
             self.assertRaisesRegex(core.MediaError, "add their directory to PATH"),
         ):
             core.require_tool("ffmpeg")
+
+
+class WindowsArgumentTests(unittest.TestCase):
+    def test_exiftool_receives_any_tag_and_file_name(self) -> None:
+        real_run = subprocess.run
+
+        def run_with_code_page(command: list[str], **options: object) -> object:
+            # Windows gives ExifTool its command line in the system code page.
+            return real_run([value.encode("cp1252", "replace") for value in command], **options)
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        image = root / "Grüße 日本 \\new.png"
+        image.write_bytes(png([(b"PLTE", b"\xff\x00\x00")]))
+        tags = ["Müller", "東京", "back\\slash", "two\nlines"]
+        with (
+            mock.patch.object(core, "WINDOWS", True),
+            mock.patch.object(core.subprocess, "run", side_effect=run_with_code_page),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            operations.edit_file(image, metadata.Overrides(tagadd=tags), backup=False)
+        self.assertEqual(metadata.current_tags(metadata.exif_json(image)), tags)
 
 
 class PlatformSafetyTests(unittest.TestCase):
