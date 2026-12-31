@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import macos_only
+from helpers import make_heic
 
 from media import core, metadata, operations
 
@@ -159,12 +159,10 @@ class ImageMetadataCopyTests(unittest.TestCase):
         operations.metadata_copy(source, target)
         self.assertEqual(metadata.image_geometry(target), before)
 
-    @macos_only
     def test_copy_keeps_heic_container_rotation(self) -> None:
         source = self.make_image("source.jpg", "64x48")
-        base = self.make_image("base.png", "32x24")
         target = self.root / "target.heic"
-        core.run(["sips", "-s", "format", "heic", str(base), "--out", str(target)])
+        make_heic(target, 32, 24)
         core.run(
             [
                 "exiftool",
@@ -175,8 +173,13 @@ class ImageMetadataCopyTests(unittest.TestCase):
             ]
         )
         before = metadata.image_geometry(target)
+        self.assertEqual(before["QuickTime:Rotation"], 1)
+        self.assertEqual(before["IFD0:Orientation"], 8)
+        image_hash = metadata.exif_json(target, ("-ImageDataHash",))
+        self.assertTrue(image_hash["File:ImageDataHash"])
         operations.metadata_copy(source, target)
         self.assertEqual(metadata.image_geometry(target), before)
+        self.assertEqual(metadata.exif_json(target, ("-ImageDataHash",)), image_hash)
 
     def test_failed_geometry_verification_keeps_original_target(self) -> None:
         source = self.make_image("source.jpg", "64x48")

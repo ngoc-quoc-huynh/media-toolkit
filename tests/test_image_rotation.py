@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from helpers import macos_only
+from helpers import make_heic
 
 from media import cli, core, metadata, short, video
 
@@ -191,7 +191,7 @@ class ImageRotationIntegrationTests(unittest.TestCase):
     def make_image(self, extension: str) -> Path:
         path = self.directory / ("image" + extension)
         if extension == ".heic":
-            core.run(["sips", "-s", "format", "heic", str(self.png), "--out", str(path)])
+            make_heic(path, 64, 48)
         else:
             core.run(["ffmpeg", "-v", "error", "-i", str(self.png), "-frames:v", "1", str(path)])
         return path
@@ -245,7 +245,6 @@ class ImageRotationIntegrationTests(unittest.TestCase):
             with self.subTest(extension=extension):
                 self.check_rotations(self.make_image(extension))
 
-    @macos_only
     def test_heic_rotates_both_container_and_exif(self) -> None:
         self.check_rotations(self.make_image(".heic"))
 
