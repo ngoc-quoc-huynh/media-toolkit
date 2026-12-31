@@ -311,8 +311,9 @@ class PathSafetyTests(unittest.TestCase):
         image = self.directory / "source.jpg"
         image.write_bytes(b"original")
 
-        def change_temporary(path: Path, *_: object, **__: object) -> None:
+        def change_temporary(path: Path, *_: object, **__: object) -> bool:
             path.write_bytes(b"changed")
+            return True
 
         with (
             mock.patch.object(operations, "apply_overrides", side_effect=change_temporary),

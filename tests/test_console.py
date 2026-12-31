@@ -329,7 +329,7 @@ class BatchOutputTests(unittest.TestCase):
         self.assertEqual(
             self.stdout.getvalue(),
             f"Updated: {self.paths[0]}\nUpdated: {self.paths[1]}\n"
-            "Summary: 2 files updated | elapsed 00:00:03\n",
+            "Summary: 2 updated | 0 unchanged | elapsed 00:00:03\n",
         )
         self.assertEqual(
             self.stderr.getvalue(), f"Preparing: 2 media files in {self.directory}\n{self.kept}"
@@ -350,6 +350,24 @@ class BatchOutputTests(unittest.TestCase):
         self.assertIn("[2/2] b.jpg", output.getvalue())
         self.assertEqual(output.getvalue().count("Verifying metadata..."), 2)
         self.assertIn("Publishing: 2 verified media files", output.getvalue())
+
+    def test_files_that_already_match_are_reported_and_left_alone(self) -> None:
+        self.paths[0].write_bytes(b"edited")
+        operations.edit_directory(self.directory, self.overrides)
+        self.assertRegex(
+            self.stdout.getvalue(),
+            rf"^No changes needed: {self.paths[0]}\nUpdated: {self.paths[1]}\n"
+            r"Summary: 1 updated \| 1 unchanged \| elapsed 00:00:\d\d\n$",
+        )
+        self.assertEqual([path.name for path in self.backup.iterdir()], ["b.jpg"])
+
+    def test_edit_without_any_change_creates_no_backup(self) -> None:
+        with mock.patch.object(operations, "apply_overrides", return_value=False):
+            operations.edit_file(self.paths[0], self.overrides)
+            operations.edit_directory(self.directory, self.overrides)
+        self.assertNotIn("Updated", self.stdout.getvalue())
+        self.assertEqual(self.stdout.getvalue().count("No changes needed: "), 3)
+        self.assertEqual(sorted(self.directory.iterdir()), self.paths)
 
     def test_preparation_failure_has_no_success_output_and_keeps_originals(self) -> None:
         self.verify.side_effect = [[], ["simulated metadata mismatch"]]

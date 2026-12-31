@@ -136,8 +136,9 @@ class BackupSafetyTests(BackupTestCase):
         super().setUp()
         self.originals = self.files()
 
-        def edit(path: Path, *_: object, **__: object) -> None:
+        def edit(path: Path, *_: object, **__: object) -> bool:
             path.write_bytes(b"edited")
+            return True
 
         self.enterContext(mock.patch.object(operations, "apply_overrides", side_effect=edit))
         self.enterContext(mock.patch.object(operations, "compare_metadata", return_value=[]))

@@ -545,12 +545,25 @@ def tag_addition_arguments(existing: list[str], overrides: Overrides) -> list[st
     ]
 
 
-def apply_overrides(path: Path, overrides: Overrides) -> None:
+def has_media_content(path: Path, metadata: dict[str, Any]) -> bool:
+    """Compare the kind of file that ExifTool recognized with the kind its name promises."""
+    expected = "image/" if media_kind(path) == "image" else ("video/", "audio/")
+    return str(metadata.get("File:MIMEType", "")).startswith(expected)
+
+
+def apply_overrides(path: Path, overrides: Overrides) -> bool:
+    """Return whether ExifTool was asked to write the file."""
     validate_overrides(overrides)
     if not overrides.requested:
-        return
+        return False
     kind = media_kind(path)
     before = exif_json(path)
+    if not has_media_content(path, before):
+        raise MediaError(unreadable(path))
+    tags = current_tags(before)
+    only_tags = overrides.gps is None and overrides.date is None and overrides.rotation is None
+    if only_tags and apply_tag_changes(tags, overrides) == tags:
+        return False
     command = exif_write_base()
     if overrides.rotation is not None:
         command.extend(image_rotation_arguments(path, overrides.rotation))
@@ -559,12 +572,13 @@ def apply_overrides(path: Path, overrides: Overrides) -> None:
     if overrides.date is not None:
         command.extend(date_override_arguments(kind, before, overrides.date))
     command.extend(tag_override_arguments(overrides))
-    additions = tag_addition_arguments(current_tags(before), overrides)
+    additions = tag_addition_arguments(tags, overrides)
     if additions and overrides.tagremove:
         # ExifTool inserts added tags where it removed one. A second run appends them.
         run([*command, str(path)])
         command = exif_write_base()
     run([*command, *additions, str(path)])
+    return True
 
 
 def _hash_png_chunk(

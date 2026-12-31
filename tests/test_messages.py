@@ -65,6 +65,37 @@ class MessageTests(unittest.TestCase):
         failure = next(line for line in result.stderr.splitlines() if line.startswith("Failed: "))
         self.assertEqual(failure.count(str(broken)), 1)
 
+    def test_repeating_a_date_gps_or_rotation_keeps_the_original(self) -> None:
+        for edit in (("-d", "2026-08-19 14:05"), ("-g", "51.5,12.25"), ("-r", "90")):
+            with self.subTest(edit=edit):
+                first = media(self.photo, *edit, "--no-backup")
+                self.assertEqual(first.returncode, 0, first.stderr)
+                before = self.photo.stat()
+                repeat = media(self.photo, *edit)
+                self.assertEqual(repeat.returncode, 0, repeat.stderr)
+                self.assertEqual(repeat.stdout, f"No changes needed: {self.photo}\n")
+                self.assertEqual(self.photo.stat().st_ino, before.st_ino)
+                self.assertFalse((self.directory / "backup").exists())
+
+    def test_clearing_absent_tags_still_checks_the_media_kind(self) -> None:
+        wrong = self.photo.rename(self.directory / "photo.mp4")
+        before = self.snapshot()
+        self.assertIn(f"Could not read {wrong}", self.error(wrong, "-C"))
+        self.assertEqual(self.snapshot(), before)
+
+    def test_an_edit_that_changes_nothing_says_so_and_keeps_the_file(self) -> None:
+        self.assertEqual(media(self.photo, "-t", "a", "--no-backup").returncode, 0)
+        before = self.snapshot()
+        for edit in (("-t", "a"), ("-x", "missing"), ("-T", "a"), ("-t", "a", "-x", "missing")):
+            with self.subTest(edit=edit):
+                result = media(self.photo, *edit)
+                self.assertEqual(result.stdout, f"No changes needed: {self.photo}\n")
+                self.assertEqual((result.returncode, result.stderr), (0, ""))
+                self.assertEqual(self.snapshot(), before)
+        # A second, real change must still be applied.
+        result = media(self.photo, "-x", "missing", "-g", "51.5,12.25", "--no-backup")
+        self.assertEqual(result.stdout, f"Updated: {self.photo}\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -196,9 +196,10 @@ class PreservationTestCase(unittest.TestCase):
         for command, (name, position) in WRITES.items():
             real_write = getattr(operations, name)
 
-            def damaged_write(*arguments, write=real_write, position=position, **options) -> None:
-                write(*arguments, **options)
+            def damaged_write(*arguments, write=real_write, position=position, **options) -> object:
+                result = write(*arguments, **options)
                 damage(arguments[position])
+                return result
 
             with self.subTest(command=command):
                 try:

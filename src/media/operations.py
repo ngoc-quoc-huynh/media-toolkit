@@ -1,6 +1,7 @@
 """Atomic media transforms, publication, editing, and archive commands."""
 
 import errno
+import filecmp
 import itertools
 import os
 import re
@@ -59,6 +60,7 @@ from .metadata import (
     exif_json_many,
     gps_validation_errors,
     gps_value,
+    has_media_content,
     restore_camera_atoms,
     validate_overrides,
     verify_final_atoms,
@@ -919,12 +921,6 @@ def file_identity(path: Path) -> tuple[int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def has_media_content(path: Path, metadata: dict[str, Any]) -> bool:
-    """Compare the kind of file that ExifTool recognized with the kind its name promises."""
-    expected = "image/" if media_kind(path) == "image" else ("video/", "audio/")
-    return str(metadata.get("File:MIMEType", "")).startswith(expected)
-
-
 def file_problem(path: Path) -> str | None:
     """Find a reason in the file itself for a failed edit."""
     try:
@@ -953,7 +949,8 @@ def explained_errors(temporary: Path, *paths: Path) -> Iterator[None]:
         raise MediaError(message) from error
 
 
-def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
+def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit | None:
+    """Edit and check a copy; return None if the file already matches."""
     path = require_writable_file(path_value)
     media_kind(path)
     validate_overrides(overrides)
@@ -964,13 +961,19 @@ def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
     try:
         shutil.copy2(path, temporary)
         with explained_errors(temporary, path):
-            apply_overrides(temporary, overrides)
+            changed = apply_overrides(temporary, overrides)
+        if not changed:
+            temporary.unlink()
+            return None
         stage("Verifying metadata...")
         errors = compare_metadata(path, temporary, overrides, mode="edit")
         if errors:
             raise MediaError(
                 "Metadata edit verification failed:\n  - " + ERROR_LIST_SEPARATOR.join(errors)
             )
+        if filecmp.cmp(path, temporary, shallow=False):
+            temporary.unlink()
+            return None
         if overrides.rotation is not None:
             # ExifTool's -P preserves only whole seconds on some platforms.
             shutil.copystat(path, temporary)
@@ -1175,6 +1178,10 @@ def remove_unneeded_backups(backups: Sequence[tuple[Path, Path]]) -> None:
 
 def edit_file(path_value: str | Path, overrides: Overrides, *, backup: bool = True) -> None:
     prepared = prepare_edit(path_value, overrides)
+    if prepared is None:
+        path = require_writable_file(path_value)
+        status(f"No changes needed: {path}", "success")
+        return
     try:
         with keep_originals({prepared.path: prepared.identity}) if backup else nullcontext():
             publish_edits((prepared,))
@@ -1208,22 +1215,33 @@ def edit_directory(
     noun = "file" if count == 1 else "files"
     status(f"Preparing: {count} media {noun} in {directory}", stderr=True)
     prepared: list[PreparedEdit] = []
+    unchanged: list[Path] = []
     try:
         for index, path in enumerate(files, 1):
             stage(f"[{index}/{count}] {path.name}")
-            prepared.append(prepare_edit(path, overrides))
-        stage(f"Publishing: {count} verified media {noun}")
-        originals = {item.path: item.identity for item in prepared}
-        with keep_originals(originals) if backup else nullcontext():
-            publish_edits(prepared)
+            if (item := prepare_edit(path, overrides)) is None:
+                unchanged.append(path)
+            else:
+                prepared.append(item)
+        if prepared:
+            noun = "file" if len(prepared) == 1 else "files"
+            stage(f"Publishing: {len(prepared)} verified media {noun}")
+            originals = {item.path: item.identity for item in prepared}
+            with keep_originals(originals) if backup else nullcontext():
+                publish_edits(prepared)
     finally:
         for item in prepared:
             item.temporary.unlink(missing_ok=True)
+    for path in unchanged:
+        status(f"No changes needed: {path}", "success")
     for item in prepared:
         status(f"Updated: {item.path}", "success")
     if count > 1:
         elapsed = format_elapsed(time.monotonic() - started)
-        status(f"Summary: {count} files updated | elapsed {elapsed}", "success")
+        status(
+            f"Summary: {len(prepared)} updated | {len(unchanged)} unchanged | elapsed {elapsed}",
+            "success",
+        )
 
 
 def print_technical_details(path: Path, kind: str, data: dict[str, Any]) -> None:

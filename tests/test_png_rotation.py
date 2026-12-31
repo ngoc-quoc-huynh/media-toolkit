@@ -146,8 +146,9 @@ class PngPreservationIntegrationTests(unittest.TestCase):
         self.source.write_bytes(png([(b"PLTE", PALETTE)]))
         original = self.source.read_bytes()
 
-        def corrupt_output(path: Path, *_: object, **__: object) -> None:
+        def corrupt_output(path: Path, *_: object, **__: object) -> bool:
             path.write_bytes(png([(b"PLTE", PALETTE[3:] + PALETTE[:3])], orientation=6))
+            return True
 
         with (
             mock.patch.object(operations, "apply_overrides", side_effect=corrupt_output),
