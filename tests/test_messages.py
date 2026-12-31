@@ -162,6 +162,23 @@ class MessageTests(unittest.TestCase):
         for line in overview.splitlines():
             self.assertLessEqual(len(line), 80)
 
+    def test_mistyped_commands_suggest_the_right_one(self) -> None:
+        for arguments, hint in (
+            (("inspct", self.photo), "Did you mean media inspect?"),
+            (("hevcc",), "Did you mean media hevc?"),
+            (("REMUX", self.directory), "Did you mean media remux?"),
+            (("convert", self.photo), "Run media --help to see all commands."),
+        ):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(
+                    self.error(*arguments),
+                    f"Error: No command or file named {arguments[0]}. {hint}\n",
+                )
+        # Anything that can only be a file keeps its own error.
+        for missing in ("missing.jpg", self.directory / "hevcc"):
+            with self.subTest(missing=missing):
+                self.assertIn("File not found: ", self.error(missing))
+
     def test_media_alone_points_to_the_help(self) -> None:
         result = media()
         self.assertEqual(result.returncode, 2)

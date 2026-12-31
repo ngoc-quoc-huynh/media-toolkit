@@ -2,6 +2,7 @@
 """Command-line parsing and orchestration for the media command."""
 
 import argparse
+import difflib
 import os
 import sys
 from collections.abc import Sequence
@@ -295,6 +296,18 @@ def command_main(argv: Sequence[str]) -> int:
     return 0
 
 
+def reject_unknown_command(name: str) -> None:
+    """Every photo and video has an extension, so another word was meant as a command."""
+    path = Path(name)
+    if name.startswith("-") or path.suffix or path.name != name or os.path.lexists(path):
+        return
+    similar = difflib.get_close_matches(name.lower(), COMMANDS, n=1)
+    hint = (
+        f"Did you mean media {similar[0]}?" if similar else "Run media --help to see all commands."
+    )
+    raise MediaError(f"No command or file named {name}. {hint}")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments and arguments[0] in COMMANDS:
@@ -302,6 +315,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if arguments == ["--update"]:
         update()
         return 0
+    if arguments:
+        reject_unknown_command(arguments[0])
     from . import short
 
     short.main(arguments)

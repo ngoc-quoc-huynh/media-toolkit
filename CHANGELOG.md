@@ -28,6 +28,7 @@ First release with downloads for Mac (Apple Silicon) and Windows (x64). They inc
 - Copying details to another photo with `-c` no longer changes that photo's colors.
 - Messages and `media --help` use plain words. Errors give the cause instead of an internal command.
 - Edits that change nothing say so and leave the file alone.
+- Mistyped commands suggest the right one.
 - `media gps` says when a file has no coordinates.
 
 ### Fixed

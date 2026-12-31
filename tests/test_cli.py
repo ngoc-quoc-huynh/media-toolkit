@@ -239,6 +239,16 @@ class ShortInterfaceTests(unittest.TestCase):
             self.assertEqual(MEDIA.main(["image.jpg", "-t", "context/friends"]), 0)
         short_main.assert_called_once_with(["image.jpg", "-t", "context/friends"])
 
+    def test_existing_folder_is_not_taken_for_a_mistyped_command(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as temporary,
+            contextlib.chdir(temporary),
+            mock.patch.object(SHORT, "main") as short_main,
+        ):
+            Path("hevcc").mkdir()
+            MEDIA.main(["hevcc"])
+        short_main.assert_called_once_with(["hevcc"])
+
     def test_empty_edit_values_are_not_treated_as_inspection(self) -> None:
         self.assertTrue(METADATA.Overrides(gps="").requested)
         with self.assertRaises(CORE.MediaError):
