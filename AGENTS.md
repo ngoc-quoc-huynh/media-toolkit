@@ -18,13 +18,15 @@
 - Restore only direct `moov/udta` and `moov/meta` Xiaomi/GoPro camera atoms; never replace `moov`.
   Verify exact restoration except changes required by requested metadata edits.
 - Prefer inline commands. Allow self-cleaning temporary resources for media operations and synthetic tests.
-  Ask before other temporary files or directories and remove them afterward.
+  Put other temporary files in the agent's own scratch directory and remove them afterward.
+  Ask before creating them anywhere else, where they could mix with user media or reach Git.
 - Keep secrets, personal media, generated artifacts, IDE files, and ExifTool backups out of Git.
 
 ## Architecture
 
 - Keep runtime Python dependencies empty and install only the `media` command.
 - Use FFmpeg/FFprobe for video probing/transforms, ExifTool for metadata, and Bento4 for camera atom restoration.
+  If qt-faststart is installed, MP4 remuxes that only relocate `moov` use it instead of FFmpeg.
 - Keep FFmpeg transformations video-only; remux by copying streams.
 - Keep generated media/container properties output-owned; metadata copy must retain target image geometry.
 
@@ -32,12 +34,12 @@
 
 - Add focused synthetic regressions for behavior changes, especially preservation and path safety.
 - Keep personal Xiaomi tests opt-in through `MEDIA_XIAOMI_FIXTURE`; never copy the fixture into this repository.
-- Use tools pinned in `mise.toml`. Before handing off implementation changes, run
-  `make check` and review the diff.
+- Use tools pinned in `mise.toml`. Before handing off implementation changes, run `make check`.
 
 ## Documentation and handoff
 
 - Update `README.md` and CLI help when the public interface changes.
-- When authorized, make small, signed commits following README's commit-message policy.
+  Add changes that users notice to **Unreleased** in `CHANGELOG.md`.
+- When authorized, make small, signed commits following CONTRIBUTING.md's commit-message policy.
 - Report changes, checks run, failures/skips, remaining limits, and publication status.
   Distinguish synthetic coverage from real Xiaomi fixture validation; report the fixture skip separately.

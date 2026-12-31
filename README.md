@@ -1,220 +1,203 @@
-# Media
+# Media Toolkit
 
-Safe metadata editing, remuxing, and HEVC conversion for personal photo and video archives. `media` preserves standard
-metadata and Xiaomi/Android and GoPro MP4 atoms, verifies every result, and publishes changes atomically.
+[![Build](https://github.com/ngoc-quoc-huynh/media-toolkit/actions/workflows/checks.yml/badge.svg?branch=main)](https://github.com/ngoc-quoc-huynh/media-toolkit/actions/workflows/checks.yml)
+[![Version](https://img.shields.io/github/v/release/ngoc-quoc-huynh/media-toolkit?sort=semver&label=version)](https://github.com/ngoc-quoc-huynh/media-toolkit/releases/latest)
+[![Python](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Fngoc-quoc-huynh%2Fmedia-toolkit%2Fmain%2Fpyproject.toml)](pyproject.toml)
+[![License](https://img.shields.io/github/license/ngoc-quoc-huynh/media-toolkit)](LICENSE)
 
-## Prerequisites
+`media` is a command-line tool for your photos and videos. Use it to:
 
-- Project tool versions from `mise.toml` (Python, uv, FFmpeg, FFprobe, qt-faststart, ExifTool, and Bento4
-  `mp4extract`/`mp4edit` for Xiaomi/Android and GoPro MP4 metadata). Checks run against these pinned versions.
-- A C compiler (`cc`) to build qt-faststart from the official FFmpeg source archive during `mise install`.
-- Perl for ExifTool.
-- For the installed command outside mise, `make install` also installs ExifTool and Bento4 with Homebrew.
+- show and edit dates, GPS coordinates and tags
+- rotate photos without losing quality
+- make videos smaller
+- find files with missing GPS or a wrong file extension
 
-Install the project tool versions defined in [`mise.toml`](mise.toml), then install the command:
+It checks every result and stops if anything you did not ask for would change.
 
-```shell
-mise install
-make install
+It works with JPEG, PNG, WebP and HEIC photos, and with MP4, MOV and M4V videos.
+
+## Install
+
+The downloads include everything `media` needs. You can also
+[run it from source](CONTRIBUTING.md#run-from-source).
+
+### Windows (x64)
+
+1. Download `media-toolkit-windows-x64-setup.exe` from [Releases][releases] and run it. It needs no
+   administrator rights. The file is not signed, so Windows may show a warning. Continue only if you
+   downloaded it from that page.
+2. Open a **new** PowerShell window and check the version.
+
+   ```powershell
+   media --version
+   ```
+
+### macOS (Apple Silicon)
+
+Requires macOS 13 or newer.
+
+1. Download `media-toolkit-macos-arm64.tar.gz` from [Releases][releases] and extract it into a
+   **new folder**. Apple has not checked this build, so macOS blocks it. The last command removes that
+   block, so only use it for an archive you downloaded from that page.
+
+   ```sh
+   mkdir -p ~/Applications
+   mkdir ~/Applications/"Media Toolkit" &&
+     tar -xf ~/Downloads/media-toolkit-macos-arm64.tar.gz -C ~/Applications/"Media Toolkit" &&
+     xattr -dr com.apple.quarantine ~/Applications/"Media Toolkit"
+   ```
+
+   If your browser already unpacked the archive, use `.tar` instead of `.tar.gz`.
+2. Let your terminal find the `media` command. Run this once.
+
+   ```sh
+   echo 'export PATH="$HOME/Applications/Media Toolkit:$PATH"' >> ~/.zshrc
+   ```
+
+3. Open a **new** Terminal window and check the version.
+
+   ```sh
+   media --version
+   ```
+
+[releases]: https://github.com/ngoc-quoc-huynh/media-toolkit/releases
+
+## Try it
+
+1. Put a **copy** of a JPEG photo in an empty folder, name it `photo.jpg` and open a terminal there.
+2. Show its details.
+
+   ```sh
+   media photo.jpg
+   ```
+
+3. Add a tag.
+
+   ```sh
+   media photo.jpg -t holiday
+   ```
+
+4. Run `media photo.jpg` again. Look for your new tag under `TagsList`.
+5. To undo the edit, move `backup/photo.jpg` over `photo.jpg`.
+
+## Edit photos and videos
+
+| Task | Command |
+| --- | --- |
+| Show the main details | `media photo.jpg` |
+| Show all details | `media inspect photo.jpg --all` |
+| Show the GPS coordinates | `media gps photo.jpg` |
+| Set the GPS coordinates | `media photo.jpg -g "51.5,12.25"` |
+| Set the date and time | `media photo.jpg -d "2026-08-19 14:05"` |
+| Add a tag | `media photo.jpg -t holiday` |
+| Remove a tag | `media photo.jpg -x holiday` |
+| Replace all digiKam tags | `media photo.jpg -T beach -T summer` |
+| Remove all digiKam tags | `media photo.jpg -C` |
+| Rotate a photo | `media photo.jpg -r -90` |
+| Copy details to another file | `media -c source.jpg target.jpg` |
+
+You can combine GPS, date and tag in one command. Run `media --help` to see all options.
+
+> [!WARNING]
+> Without a file name, an edit changes **every** photo and video in the current folder.
+> For example, `media -t holiday` tags them all. Subfolders are not touched.
+
+- **GPS** is latitude, then longitude. South and west are negative. If a file has no
+  coordinates, `media gps` prints nothing.
+- **Dates** without a time are set to 12:00. For videos, enter the time in UTC. `media` then shows it
+  in your local time.
+- **Rotation** sets a fixed angle and does not add to the current one. Use `-90` for clockwise,
+  `90` for counterclockwise, `180` for upside down and `0` for no rotation.
+  To rotate a video, use `media remux video.mp4 -r -90`.
+- **Tags** are saved so that digiKam, a photo manager, can read them. You can add and remove tags in
+  one command, but `-T` and `-C` do not combine with other tag options.
+
+### Undo an edit
+
+When `media` first changes a file, it saves the original in a `backup` folder beside it.
+To undo all edits, move that copy over the edited file.
+
+- Later edits never replace the backup.
+- Backups go by file name. Before you reuse a name for a different file, move the old backup away.
+- Add `--no-backup` to an edit to skip the backup.
+
+## Convert videos
+
+| You want to | Command | What happens |
+| --- | --- | --- |
+| Make a video smaller | `media hevc video.mp4` | Encodes it again as HEVC (H.265). This is slow and loses a little quality. |
+| Make it smaller and limit it to 1080p | `media hevc video.mp4 -r 1080p` | The same, and larger videos are scaled down. |
+| Let a video start before it is fully loaded | `media remux video.mp4` | Rearranges the file ("faststart"). This is fast and keeps the quality. |
+
+Your original stays as it is. The new video gets the same name in a `hevc` or `remux` folder beside
+it. To choose the name yourself, add it at the end: `media remux video.mp4 new.mp4`. If that file
+exists, add `--force` to replace it. Both commands also accept the GPS, date and tag options.
+
+**Convert a whole folder:** use a folder instead of a file, such as `media hevc ./videos`. This leaves
+out subfolders, symbolic links and names ending in `_hevc` or `_remux`. It also skips videos that need
+no work. A failed video does not stop the others, so **read the summary at the end**.
+
+```text
+Summary: 12 created | 3 skipped | 1 failed
 ```
 
-## Commands
+`media hevc` refuses a video when:
 
-| Task                      | Command                                                                                             |
-|---------------------------|-----------------------------------------------------------------------------------------------------|
-| Show version              | `media --version`                                                                                   |
-| Inspect a file            | `media FILE` or `media inspect FILE [--all] [--validate]`                                           |
-| Show GPS                  | `media gps FILE`                                                                                    |
-| Validate archive files    | `media validate [FILE_OR_DIRECTORY] [--no-move-failed]`                                              |
-| Fix image extensions      | `media fix [FILE_OR_DIRECTORY] [--dry-run]`                                                         |
-| Edit metadata             | `media [FILE] [-g LAT,LON] [-d DATE] [-t TAG]... [-x TAG]... [-T TAG]... [-C] [-m append\|replace]` |
-| Rotate an image           | `media IMAGE -r\|--rotate 0\|-90\|90\|180`                                                          |
-| Copy metadata             | `media -c SOURCE TARGET` or `media metadatacopy SOURCE TARGET`                                      |
-| Edit without a backup     | add `--no-backup` to any edit, rotation, or metadata copy                                           |
-| Remux without re-encoding | `media remux [FILE_OR_DIRECTORY] [OUTPUT] [-r\|--rotate 0\|-90\|90\|180] [--force]`                 |
-| Convert video to HEVC     | `media hevc [FILE_OR_DIRECTORY] [OUTPUT] [-r source\|1080p] [--force]`                              |
-| Verify an output          | `media verify SOURCE OUTPUT [--mode MODE] [--rotate 0\|-90\|90\|180]`                               |
+- the result would not be smaller
+- it is already HEVC, unless `-r 1080p` scales it down
+- it is HDR, Dolby Vision, interlaced or partly transparent
+- it has more than one video track, or converting would reduce its color detail
 
-Run `media --help` or `media COMMAND --help` for complete options.
+## Check your files
 
-Status labels use restrained terminal colors; set `NO_COLOR=1` to disable colors. Redirected output stays plain,
-and `TERM=dumb` disables colors and live progress. Progress and operational messages go to stderr; results stay on
-stdout. Interactive transforms show metadata/verification stages, while redirected FFmpeg progress reports only
-completion or failure. Failed FFmpeg runs include the command and the last 50 diagnostic lines.
-HEVC's initial field-order scan and source/output verification scans show decoded frame counts and elapsed time,
-updating about once a second in terminals. Scans show percentage and estimated remaining time using the reported
-frame count, or decoded video time and duration when the count is unavailable. ETA appears early in the line;
-it shows `--:--:--` until enough information is available and may change as decoding speed changes.
-Frame scans stay quiet when stderr is redirected.
+> [!WARNING]
+> Without `--no-move-failed`, `media validate` **moves** files that fail into a `failed` folder.
+> On Windows, always add it, because moving is not supported there.
 
-## Examples
+1. List the problems without changing anything.
 
-```shell
-media "VID 001.mp4"
-media IMG_001.jpg -g "51.036703,12.109936" -d 2026-08-19 -t activities/bouldering
-media IMG_002.jpg -d "2026-08-19 14:05"
-media IMG_002.jpg -r -90
-media IMG_002.jpg --rotate 0
-media IMG_002.jpg -x activities/bouldering
-media IMG_002.jpg -C
-media -g "51.036703,12.109936" -t context/friends
-media -c source.mp4 target.mp4
-media IMG_002.jpg -t context/friends --no-backup
-media validate
-media validate VID_20260509_215218.mp4
-media validate --no-move-failed
-media fix --dry-run
-media fix locket.jpg
-media remux input.mp4
-media remux input.mp4 output.mp4
-media remux input.mp4 output.mp4 -r -90
-media remux input.mp4 output.mp4 -r 0
-media remux
-media remux videos/
-media hevc input.mov -r 1080p
-media hevc input.mp4 output.mp4 -r 1080p
-media hevc -r 1080p
-media hevc videos/ -r 1080p
-```
+   ```sh
+   media validate ./photos --no-move-failed
+   ```
 
-For `hevc` and `remux`, omitting `OUTPUT` creates a command-named subdirectory beside the input,
-keeping its complete filename and extension: `input.mov` becomes `hevc/input.mov` or `remux/input.mov`.
-The output directory is created if missing; existing real directories are reused. Symbolic-link directories
-and non-directory entries are refused. Originals remain unchanged.
-An explicit output path takes precedence. Existing outputs require `--force`; collisions are not numbered automatically.
+   A file fails if its GPS coordinates are missing or broken, if a photo has the wrong extension,
+   or if a video is not faststart (it cannot start before it is fully loaded).
+   For scripts: the exit code is 1 if any file fails.
 
-Both commands also accept a directory; omitting the input uses the current directory. Directory scans process supported
-videos (`.mp4`, `.mov`, `.m4v`) in sorted order, without recursing, and skip symlinks and filenames whose stems end in
-`_hevc` or `_remux` (case-insensitive). Outputs are created in the input directory's `hevc/` or `remux/` subdirectory,
-with their original filenames; `OUTPUT` is only accepted for a file input.
-Resolution, rotation, metadata, and `--force` options apply to every selected video. Paths and collisions are checked
-before processing; all outputs are prepared and verified before publication, with rollback if publication fails.
-Remux batches skip already-faststart inputs when no metadata or rotation changes are requested.
-Explicit remux file inputs still create a byte-identical copy in that case.
-HEVC batches skip already-HEVC inputs that would not downscale, leaving those files unchanged (including any
-requested metadata edits). Skips are reported individually and counted in the summary; a batch where every input
-is skipped succeeds. Explicit HEVC file inputs still reject unnecessary re-encoding.
-Both batches also skip per-file conversion, verification, and I/O failures, including HEVC outputs that are not
-smaller. Failed temporary outputs are removed; the original and any existing output remain unchanged. Each failure
-reports its filename and reason, and the summary includes the failure count within the skipped count.
-A completed batch returns success even if every file is skipped or fails. Empty selections, invalid options,
-path/collision checks, cleanup failures, interruptions, unexpected program errors, and publication failures still
-abort the batch. Successful multi-file batches report output paths, counts, and elapsed time.
-Explicit file inputs can still process filenames ending in `_hevc` or `_remux`.
+2. Preview the fix for wrong photo extensions. To rename the files, run it again without `--dry-run`.
 
-`-t` and `-x` may be combined. Neither `-T` nor `-C` may be combined with another tag option. The existing
-`-m replace -t TAG` form is equivalent to `-T TAG`.
+   ```sh
+   media fix ./photos --dry-run
+   ```
 
-Metadata changes without `FILE` apply to supported files directly in the current directory. This does not recurse into
-subdirectories. Multi-file edits report each updated path, then a count and elapsed-time summary, only after the whole
-batch is published successfully. Dates without a time are stored at noon. Explicit MP4/MOV times are interpreted as UTC.
+3. For a video that is not faststart, run `media remux`.
 
-Edits, image rotations, and metadata copies keep the original in a `backup/` subdirectory beside the edited file, with
-its name, contents, and modification time unchanged. An existing backup is never replaced: later edits keep the first
-original and report it. This goes by name only, so move old backups away before reusing a filename for another file.
-To undo an edit, move the backup over the edited file. Each backup takes the full size of the original until deleted;
-`--no-backup` skips it. Backups require hard-link support, so drives without it (such as exFAT) need `--no-backup` for
-metadata copies and do not support edits. `remux`, `hevc`, `validate`, and `fix` do not create backups.
+`media hevc` and `media remux` already compare the new video with the original. To compare them again
+later, run `media verify video.mp4 remux/video.mp4`. If you converted with `-r 1080p`, add it here too.
+GPS, dates or tags that you changed while converting show up as differences.
 
-`media validate` checks supported files directly in the current directory, or only the supplied file. Each file must
-contain GPS coordinates; filenames do not need a timestamp. Image extensions must match the detected format;
-`.jpg` and `.jpeg` are both valid for JPEG. Videos must also use faststart. The final summary lists the scan count and
-every failed file. After checking all files, failures move into a local `failed/` subdirectory with their contents,
-metadata, timestamps, and names preserved. For a single
-file, the destination is beside that file. Use `--no-move-failed` to leave files in place. Validation inside a directory
-named exactly `failed` also leaves files in place, including single-file inputs; it never creates `failed/failed/`.
-Moves refuse destination collisions and symlinks, require hard-link support, and roll back on failure. Any validation
-or movement failure returns exit code 1.
+## What stays the same
 
-Check transform results separately with `media validate remux --no-move-failed` or
-`media validate hevc --no-move-failed`. These checks still require GPS coordinates; remuxing and encoding
-preserve missing GPS unless coordinates are explicitly supplied.
+- **Edits** keep the picture, the sound and all other details. If you copy details to another photo,
+  its size, orientation and colors stay the same.
+- **Converted videos** keep their audio, chapters, timing, colors, timecode, and track language and
+  volume. Xiaomi, other Android and GoPro camera data stays too.
+- **Your files are replaced only after the check passes.** If saving several files fails partway,
+  `media` restores the files it already changed.
 
-GPS checks report missing, empty, incomplete, nonnumeric, nonfinite, or out-of-range coordinate fields, including
-faulty fields alongside valid coordinates. Valid zero coordinates are accepted. Validation does not edit file contents;
-it cannot determine whether GPS was lost during transfer or recover a location without the original.
+## Troubleshooting
 
-`media fix` corrects extensions of supported images only, without changing file contents or embedded metadata. It
-does not fix GPS, dates, or videos. Directory scans are nonrecursive and skip symlinks; explicit symlink targets,
-unknown formats, and destination collisions are refused. All renames are preflighted; failures roll back earlier
-renames. Renaming requires hard-link support; an abrupt interruption may leave both names for the same file.
+- **`media` is not found:** open a new terminal window. On a Mac, also check that you did
+  [step 2](#macos-apple-silicon).
+- **An error about hard links:** the drive is probably an SD card or USB stick formatted as
+  exFAT or FAT32. Copy the files to your computer and run `media` there.
+- **Something else is wrong:** [report a problem](https://github.com/ngoc-quoc-huynh/media-toolkit/issues/new/choose).
+  Reports are public, so remove GPS coordinates and other private details first.
 
-## Safety and preservation
+## Update or remove
 
-- Images preserve EXIF, XMP, IPTC, ICC, GPS, dates, camera data, and archive tags.
-- Metadata copy keeps the target image's display orientation, dimensions, and color profile.
-- Edits and copies are refused when anything beyond the requested metadata changed. Verification compares every
-  other stored part of the file: image data, palette, transparency, color, and trailing data in images; media data,
-  timing, and track headers in videos. A video stored in a way this cannot describe, or repacked by Bento4, is
-  verified packet by packet instead; such an image is refused.
-- Image `--rotate` edits one file atomically without re-encoding: `-90` is clockwise, `90` counter-clockwise,
-  `180` upside down, and `0` clears rotation. These are absolute angles, not added turns. JPEG, PNG, WebP, and HEIC
-  use orientation metadata; viewers must honor it. Verification checks encoded image data, stored dimensions,
-  color, and preserved metadata, including PNG rendering chunks. APNG rotation, mirrored/conflicting orientations,
-  and HEIC files without a single existing primary rotation tag are refused. Use
-  `media verify ORIGINAL IMAGE --rotate DEGREES` with a saved original to verify separately.
-- Videos preserve streams, chapters, timing, orientation, color signaling, capture metadata, and Xiaomi/GoPro camera atoms
-  (`moov/udta` and `moov/meta`, restored byte-for-byte; GoPro keeps model, serials, and settings there).
-- FFmpeg conversions drop data tracks FFmpeg cannot write to MP4 (no codec, such as `tmcd` timecode or GoPro `fdsc`)
-  and print a warning naming each dropped track. FFmpeg rebuilds the timecode track from the video timecode, which
-  verification requires to match the source. GoPro GPS/telemetry (`gpmd`) is a supported track and is kept.
-- FFmpeg conversions restore each track's volume and language codes, which FFmpeg resets (GoPro audio is quieter
-  than the default volume), and verify them.
-- FFmpeg conversions retain source container clocks and copied audio edits, including AAC priming. HEVC presentation
-  spans are verified against container edits when frame reordering changes reported decode durations.
-  Camera audio duration headers are restored only when decode and composition sample timing tables match exactly.
-- Plain MP4-to-MP4 remuxes use FFmpeg's `qt-faststart` when available to relocate container metadata without rewriting
-  packets. Equal stored bytes then prove that the container only moved; any difference falls back to comparing
-  every packet.
-- Remux `--rotate` sets display rotation metadata without re-encoding. Positive degrees rotate counter-clockwise;
-  supported values are `0`, `-90`, `90`, and `180`.
-- HEVC uses the fixed x265 `slow`, CRF 20, 4:2:0 10-bit `hvc1` preset. Use `media remux` when HEVC input should keep its
-  resolution; HEVC re-encoding is accepted only when `-r 1080p` actually downscales a larger video.
-- HEVC keeps the source resolution by default. `-r 1080p` (`--resolution 1080p`) uses high-quality Lanczos downscaling,
-  preserves the aspect ratio, and never upscales; 16:9 4K becomes 1920x1080 and portrait video becomes 1080x1920.
-- HEVC refuses HDR/Dolby Vision, interlaced video, alpha, multiple video streams, malformed rotation, and lossy
-  pixel-format reductions. Missing or unknown field order requires every decoded frame to report progressive;
-  incomplete decoding or indeterminate frame flags are rejected.
-- HEVC publishes only a verified output that is smaller than the source. CRF does not guarantee a reduction, so an
-  equal-size or larger temporary output is deleted and reported as a failure. Encoding stops early once the output
-  has reached the source size.
-- Edits use verified temporary files and atomic replacement. Existing outputs require `--force`; symbolic-link targets
-  and source/output aliases are rejected. Publishing a new output or an in-place edit requires hard-link support to
-  prevent overwriting a file created by another process.
-- Metadata reads (ExifTool JSON, ffprobe stream probes, Bento4 atom extraction) fail after 5 minutes instead of
-  hanging. Metadata writes, frame scans, faststart copies, and FFmpeg encodes have no time limit.
-
-## Development
-
-```shell
-mise exec -- make style
-PYTHONWARNINGS=error mise exec -- make check
-```
-
-Run checks through `mise exec` so they use the pinned tools; the version tests fail on other ExifTool, Bento4,
-or FFmpeg versions. `PYTHONWARNINGS=error` matches CI, which fails on warnings. Tests are grouped by
-responsibility; run one file with
-`PYTHONPATH=src mise exec -- python -m unittest discover -s tests -p 'test_video_probe.py'`.
-
-Renovate does not update the `http:` tools (qt-faststart, ExifTool, and Bento4). To bump one, change its
-`version` and `checksum` in `mise.toml`, then run `mise lock`.
-
-Set `MEDIA_XIAOMI_FIXTURE` to a Xiaomi MP4 to include the opt-in preservation integration test.
-
-Run `mise exec -- make coverage` for a line and branch coverage report (not part of `make check`).
-
-Tests fail when a pinned tool is missing; only the Xiaomi fixture test and the macOS-only `sips` HEIC tests
-(`helpers.macos_only`) may skip.
-
-### Commit messages
-
-Use Conventional Commits (`type: summary` or `type(scope): summary`) with a short
-imperative summary. Scope by service or concern when useful; use `chore(deps)` for
-routine upgrades. Mark breaking changes with `!` and a `BREAKING CHANGE:` footer
-explaining the migration.
-
-Enable the local commit-message hook in each clone:
-
-```shell
-git config --local core.hooksPath .githooks
-```
+| | Update | Remove |
+| --- | --- | --- |
+| **Windows** | Download and run the new setup. To go back, run the previous one. | Uninstall **Media Toolkit** in **Settings → Apps**. |
+| **macOS** | Move `~/Applications/Media Toolkit` to the Trash, then repeat [step 1](#macos-apple-silicon). | Move the folder to the Trash and delete its line from `~/.zshrc`. |
+| **Source** | Pull the changes, then run `mise install` and `uv tool install . --force`. | Run `uv tool uninstall media`. |
