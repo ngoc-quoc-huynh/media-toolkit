@@ -27,6 +27,17 @@ class PublicationTests(unittest.TestCase):
             self.assertFalse(output.exists())
             self.assertEqual(temporary.read_bytes(), b"prepared")
 
+    def test_forced_output_needs_no_hard_links(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            temporary, output = (Path(directory) / name for name in ("temp", "out"))
+            temporary.write_bytes(b"prepared")
+            output.write_bytes(b"existing")
+            target = operations.OutputTarget(output, operations.file_identity(output))
+            with mock.patch.object(operations.os, "link", side_effect=OSError("not supported")):
+                operations.publish(temporary, target)
+            self.assertEqual(output.read_bytes(), b"prepared")
+            self.assertFalse(temporary.exists())
+
     def test_exclusive_publication_refuses_racing_files_and_symlinks(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
