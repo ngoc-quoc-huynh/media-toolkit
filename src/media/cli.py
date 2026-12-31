@@ -334,6 +334,21 @@ def entrypoint() -> int:
         # the interpreter's final flush cannot fail again, and exit quietly.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
         return 1
+    except KeyboardInterrupt:
+        converting = sys.argv[1:2] in (["hevc"], ["remux"])
+        status(
+            "Stopped: "
+            + (
+                "your original videos are unchanged."
+                if converting
+                else "the command did not finish."
+            ),
+            "warning",
+            stderr=True,
+        )
+        # Hide only the traceback. Python then still ends by SIGINT, which stops shell loops.
+        sys.excepthook = lambda *_: None
+        raise
     except (MediaError, OSError) as error:
         # OSError covers environment failures such as a full disk or missing permissions.
         status(f"Error: {error}", "error", stderr=True)

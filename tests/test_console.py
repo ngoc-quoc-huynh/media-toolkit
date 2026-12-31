@@ -1,6 +1,7 @@
 import contextlib
 import io
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -174,6 +175,34 @@ class ConsoleTests(unittest.TestCase):
             error = process.stderr.read()
             self.assertEqual(process.wait(timeout=10), 1)
         self.assertEqual(error, b"")
+
+    def test_interrupt_is_explained_and_still_ends_the_process_by_signal(self) -> None:
+        # Shell loops only stop when the command itself dies from SIGINT.
+        for arguments, message in (
+            (["hevc", "a.mp4"], "Stopped: your original videos are unchanged.\n"),
+            (["remux"], "Stopped: your original videos are unchanged.\n"),
+            (["a.jpg", "-t", "x"], "Stopped: the command did not finish.\n"),
+        ):
+            code = (
+                "import sys\n"
+                "from media import cli\n"
+                "def main():\n"
+                "    raise KeyboardInterrupt\n"
+                "cli.main = main\n"
+                f"sys.argv = ['media', *{arguments!r}]\n"
+                "raise SystemExit(cli.entrypoint())\n"
+            )
+            source = str(Path(cli.__file__).parents[1])
+            with self.subTest(arguments=arguments):
+                result = subprocess.run(
+                    [sys.executable, "-c", code],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    env={**os.environ, "PYTHONPATH": source},
+                )
+                self.assertEqual((result.stdout, result.stderr), ("", message))
+                self.assertEqual(result.returncode, -signal.SIGINT)
 
     def test_help_documents_color_control_for_both_interfaces(self) -> None:
         for parser in (cli.build_parser(), short.build_parser()):
