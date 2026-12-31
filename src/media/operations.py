@@ -587,6 +587,12 @@ def prepare_transform(
                 camera_atoms=camera_atoms,
             )
         )
+        source_size, output_size = source.stat().st_size, temporary.stat().st_size
+        if mode == "hevc" and output_size >= source_size:
+            raise MediaError(
+                "The HEVC video would not be smaller, so it was not saved. "
+                + size_summary(source_size, output_size)
+            )
         verify_files(
             source,
             temporary,
@@ -596,12 +602,6 @@ def prepare_transform(
             max_long_edge=max_long_edge,
             expected_rotation=rotation,
         )
-        source_size, output_size = source.stat().st_size, temporary.stat().st_size
-        if mode == "hevc" and output_size >= source_size:
-            raise MediaError(
-                "The HEVC video would not be smaller, so it was not saved. "
-                + size_summary(source_size, output_size)
-            )
         if is_link(source) or file_identity(source) != source_identity:
             raise MediaError(f"Source changed during preparation: {source}")
         return PreparedTransform(

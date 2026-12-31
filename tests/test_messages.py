@@ -70,6 +70,7 @@ class MessageTests(unittest.TestCase):
             (self.photo, "Only videos can be converted"),
             (self.video("hdr.mp4", "-vf", color, "-pix_fmt", "yuv420p10le"), "HDR"),
             (self.video("color.mp4", "-pix_fmt", "yuv444p"), "color detail"),
+            (self.video("small.mp4", "-pix_fmt", "yuv420p", "-crf", "51"), "not be smaller"),
         ):
             with self.subTest(path=path.name):
                 message = self.error("hevc", path)
