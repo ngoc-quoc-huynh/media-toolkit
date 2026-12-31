@@ -121,7 +121,11 @@ class ConsoleTests(unittest.TestCase):
         with (
             mock.patch.object(operations, "require_file", return_value=path),
             mock.patch.object(Path, "stat", return_value=mock.Mock(st_size=1)),
-            mock.patch.object(operations, "probe", return_value={}),
+            mock.patch.object(
+                operations,
+                "exif_json",
+                return_value={"File:FileType": "JPEG", "File:MIMEType": "image/jpeg"},
+            ),
             mock.patch.object(operations, "inspect_with_exiftool"),
             contextlib.redirect_stdout(io.StringIO()) as output,
         ):

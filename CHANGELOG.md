@@ -11,6 +11,8 @@ First release with downloads for Mac (Apple Silicon) and Windows (x64). They inc
 - The app is now called Media Toolkit, and `media --version` prints that name. The command is still
   `media`.
 - Folder summaries look different, such as `12 created | 3 skipped | 1 failed`.
+- `media FILE` and `media inspect FILE` show a short list in plain words. Add `--all` to
+  `media inspect` for everything.
 
 ### Added
 
@@ -29,5 +31,6 @@ First release with downloads for Mac (Apple Silicon) and Windows (x64). They inc
 - Adding a tag no longer fails if the same command removes another tag or the file already has it.
 - `media hevc` no longer fails on some videos with missing color information.
 - The percentage and remaining time of `media hevc` no longer jump back.
+- Details of a rotated photo show its real rotation and size.
 - Ctrl+C no longer prints a Python error report.
 - Hidden control characters in file names can no longer affect your terminal.

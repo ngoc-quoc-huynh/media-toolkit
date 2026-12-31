@@ -26,6 +26,12 @@ class MediaError(RuntimeError):
     pass
 
 
+def unreadable(path: Path, reason: str = "") -> str:
+    return (
+        f"Could not read {path}. It may be damaged or incomplete{f' ({reason})' if reason else ''}."
+    )
+
+
 def exiftool_input(arguments: Sequence[str]) -> str:
     """One argument per line, escaped so that ExifTool reads back exactly the same text."""
     escapes = str.maketrans({"\\": r"\\", "\n": r"\n", "\r": r"\r"})

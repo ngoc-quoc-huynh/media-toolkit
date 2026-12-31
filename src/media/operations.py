@@ -3,6 +3,7 @@
 import errno
 import itertools
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -42,16 +43,22 @@ from .core import (
     require_tool,
     require_writable_file,
     run,
+    unreadable,
 )
 from .metadata import (
     EXIF_BATCH_SIZE,
+    IMAGE_ROTATIONS,
     IMPORTANT_TAGS,
     Overrides,
     apply_overrides,
+    camera_values,
+    capture_date,
     copy_metadata_with_exiftool,
+    current_tags,
     exif_json,
     exif_json_many,
     gps_validation_errors,
+    gps_value,
     restore_camera_atoms,
     validate_overrides,
     verify_final_atoms,
@@ -912,6 +919,12 @@ def file_identity(path: Path) -> tuple[int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
+def has_media_content(path: Path, metadata: dict[str, Any]) -> bool:
+    """Compare the kind of file that ExifTool recognized with the kind its name promises."""
+    expected = "image/" if media_kind(path) == "image" else ("video/", "audio/")
+    return str(metadata.get("File:MIMEType", "")).startswith(expected)
+
+
 def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
     path = require_writable_file(path_value)
     media_kind(path)
@@ -1184,41 +1197,109 @@ def edit_directory(
         status(f"Summary: {count} files updated | elapsed {elapsed}", "success")
 
 
-def print_mp4_inspection(path: Path) -> None:
+def print_technical_details(path: Path, kind: str, data: dict[str, Any]) -> None:
+    print("\nTechnical details:")
+    if kind == "video":
+        layout = mp4_layout(path)
+        print("Boxes: " + " -> ".join(box.kind for box in layout.top_level))
+        print(f"Fragmented: {'yes' if layout.fragmented else 'no'}")
+        print(f"Xiaomi/Android atoms: {'yes' if detects_xiaomi(path, layout) else 'no'}")
+        if (bitrate := data.get("format", {}).get("bit_rate")) is not None:
+            print(f"Bitrate: {bitrate} bit/s")
+    for stream in data.get("streams", []):
+        print("Stream: " + safe_text(", ".join(inspection_stream_details(stream, kind))))
+
+
+def rotation_text(rotation: float) -> str:
+    degrees = 180 - (180 - rotation) % 360
+    direction: dict[float, str] = {0: "none", -90: "-90 (clockwise)", 90: "90 (counterclockwise)"}
+    return direction.get(degrees, f"{degrees:g}")
+
+
+def photo_details(metadata: dict[str, Any]) -> dict[str, str]:
+    orientation = metadata.get("IFD0:Orientation", metadata.get("XMP-tiff:Orientation", 1))
+    # HEIC viewers use only the container rotation; other formats use the orientation tag.
+    if (quarter_turns := metadata.get("QuickTime:Rotation")) is not None:
+        orientation = {0: 1, 1: 8, 2: 3, 3: 6}.get(quarter_turns)
+    rotations = {value: rotation for rotation, value in IMAGE_ROTATIONS.items()}
+    size = str(metadata.get("Composite:ImageSize", "unknown")).split()
+    if orientation in {5, 6, 7, 8}:
+        size.reverse()
+    return {
+        "Dimensions": " x ".join(size),
+        "Rotation": rotation_text(rotations[orientation])
+        if orientation in rotations
+        else "mirrored",
+    }
+
+
+def video_details(path: Path, data: dict[str, Any]) -> dict[str, str]:
+    details: dict[str, str] = {}
+    duration = numeric_time(data.get("format", {}).get("duration"))
+    if duration is not None:
+        details["Duration"] = format_elapsed(duration)
+    video = video_stream(data)
+    if video is not None:
+        width, height = effective_dimensions(video)
+        details["Dimensions"] = f"{width} x {height}"
+        if rate := frame_rate(video):
+            details["Frame rate"] = f"{round(rate, 2):g} fps"
+        details["Video codec"] = str(video.get("codec_name", "unknown"))
+    audio = [
+        str(stream.get("codec_name", "unknown"))
+        for stream in data.get("streams", [])
+        if stream.get("codec_type") == "audio"
+    ]
+    details["Audio codec"] = ", ".join(audio) or "none"
+    if video is not None:
+        details["Rotation"] = rotation_text(stream_rotation(video))
     layout = mp4_layout(path)
-    if layout.fragmented:
-        faststart = "not applicable (fragmented)"
-    else:
-        faststart = "yes" if layout.faststart else "no"
-    print("Boxes: " + " -> ".join(box.kind for box in layout.top_level))
-    print(f"Fragmented: {'yes' if layout.fragmented else 'no'}")
-    print(f"Faststart: {faststart}")
-    print(f"Xiaomi/Android atoms: {'yes' if detects_xiaomi(path, layout) else 'no'}")
+    details["Faststart"] = (
+        "not applicable (fragmented)" if layout.fragmented else "yes" if layout.faststart else "no"
+    )
+    return details
 
 
-def print_format_inspection(data: dict[str, Any]) -> None:
-    format_data = data.get("format", {})
-    if format_data.get("duration") is not None:
-        print(f"Duration: {format_data['duration']} s")
-    if format_data.get("bit_rate") is not None:
-        print(f"Bitrate: {format_data['bit_rate']} bit/s")
+def coordinate_text(value: float) -> str:
+    return f"{round(value, 6) + 0.0:.6f}".rstrip("0").rstrip(".")
 
 
-def inspection_stream_details(stream: dict[str, Any]) -> list[str]:
+def edited_details(metadata: dict[str, Any], kind: str) -> dict[str, str]:
+    """Show what `media` can edit in the form that its options accept."""
+    date = capture_date(metadata, kind) or ""
+    gps = gps_value(metadata)
+    details = {
+        "Date": "none"
+        if not date or date.startswith("0000")
+        else re.sub(r"^(\d{4}):(\d\d):(\d\d)", r"\1-\2-\3", date),
+        "GPS": ", ".join(map(coordinate_text, gps)) if gps else "none",
+    }
+    if camera := dict.fromkeys(map(str, camera_values(metadata).values())):
+        details["Camera"] = " ".join(camera)
+    details["Tags"] = ", ".join(current_tags(metadata)) or "none"
+    return details
+
+
+def inspection_stream_details(stream: dict[str, Any], kind: str) -> list[str]:
     details = [
         f"stream {stream.get('index', '?')}",
         stream.get("codec_type", "unknown"),
         stream.get("codec_name", "unknown"),
     ]
     if stream.get("codec_type") == "video":
-        width, height = effective_dimensions(stream)
+        details.append(f"stored={stream.get('width')}x{stream.get('height')}")
+        if kind == "video":
+            width, height = effective_dimensions(stream)
+            details.extend(
+                [
+                    f"display={width}x{height}",
+                    f"rotation={stream_rotation(stream):g}",
+                    f"fps={stream.get('avg_frame_rate', 'unknown')}",
+                ]
+            )
         details.extend(
             [
-                f"stored={stream.get('width')}x{stream.get('height')}",
-                f"display={width}x{height}",
-                f"rotation={stream_rotation(stream):g}",
                 f"pix_fmt={stream.get('pix_fmt', 'unknown')}",
-                f"fps={stream.get('avg_frame_rate', 'unknown')}",
                 "color=" + "/".join(str(stream.get(field, "unknown")) for field in COLOR_FIELDS),
             ]
         )
@@ -1236,20 +1317,22 @@ def inspection_stream_details(stream: dict[str, Any]) -> list[str]:
 
 def inspect_with_exiftool(path: Path, *, show_all: bool, validate: bool) -> None:
     exiftool = require_tool("exiftool")
-    print("\nMetadata:", flush=True)
-    command = [
-        exiftool,
-        "-a",
-        "-G1",
-        "-s",
-        "-api",
-        "QuickTimeUTC=1",
-        "-api",
-        "LargeFileSupport=1",
-    ]
-    if not show_all:
-        command.extend(["-n", *IMPORTANT_TAGS])
-    run([*command, str(path)], capture=False)
+    if show_all:
+        print("\nMetadata:", flush=True)
+        run(
+            [
+                exiftool,
+                "-a",
+                "-G1",
+                "-s",
+                "-api",
+                "QuickTimeUTC=1",
+                "-api",
+                "LargeFileSupport=1",
+                str(path),
+            ],
+            capture=False,
+        )
     if validate:
         print("\nValidation:", flush=True)
         run(
@@ -1271,13 +1354,22 @@ def inspect_with_exiftool(path: Path, *, show_all: bool, validate: bool) -> None
 
 def inspect_file(path_value: str | Path, *, show_all: bool, validate: bool) -> None:
     path = require_file(path_value)
-    kind, data = media_kind(path), probe(path)
-    print(f"File: {safe_text(str(path))}\nType: {kind}\nSize: {path.stat().st_size} bytes")
-    if path.suffix.lower() in VIDEO_EXTENSIONS:
-        print_mp4_inspection(path)
-    print_format_inspection(data)
-    for stream in data.get("streams", []):
-        print("Stream: " + ", ".join(inspection_stream_details(stream)))
+    kind = media_kind(path)
+    metadata = exif_json(path, (*IMPORTANT_TAGS, "-ImageSize"))
+    if not has_media_content(path, metadata):
+        raise MediaError(unreadable(path))
+    data = probe(path) if kind == "video" or show_all else {}
+    details = {
+        "File": str(path),
+        "Type": f"{metadata['File:FileType']} {'video' if kind == 'video' else 'photo'}",
+        "Size": format_size(path.stat().st_size),
+        **(video_details(path, data) if kind == "video" else photo_details(metadata)),
+        **edited_details(metadata, kind),
+    }
+    for name, value in details.items():
+        print(f"{name}: {safe_text(value)}")
+    if show_all:
+        print_technical_details(path, kind, data)
     inspect_with_exiftool(path, show_all=show_all, validate=validate)
 
 

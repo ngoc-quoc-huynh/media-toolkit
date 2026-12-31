@@ -1,10 +1,24 @@
 import struct
 import subprocess
+import sys
 import tempfile
 import zlib
 from pathlib import Path
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def media(*arguments: str | Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "media", *map(str, arguments)],
+        check=False,
+        capture_output=True,
+        encoding="utf-8",
+    )
+
+
+def ffmpeg(*arguments: str | Path) -> None:
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", *arguments], check=True)
 
 
 def box(kind: bytes, payload: bytes = b"", *, extended: bool = False) -> bytes:

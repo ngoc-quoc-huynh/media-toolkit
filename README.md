@@ -77,7 +77,7 @@ Requires macOS 13 or newer.
    media photo.jpg -t holiday
    ```
 
-4. Run `media photo.jpg` again. Look for your new tag under `TagsList`.
+4. Run `media photo.jpg` again. Look for your new tag under `Tags`.
 5. To undo the edit, move `backup/photo.jpg` over `photo.jpg`.
 
 ## Edit photos and videos
