@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from helpers import png
+
 import media.metadata as METADATA
 import media.operations as OPERATIONS
 import media.short as SHORT
@@ -121,6 +123,21 @@ class MetadataIntegrationTests(unittest.TestCase):
             self.assertEqual(
                 METADATA.camera_values(metadata), METADATA.camera_values(METADATA.exif_json(source))
             )
+
+    def test_added_tags_go_last_when_other_tags_are_removed_or_repeated(self) -> None:
+        cases = (
+            (METADATA.Overrides(tagremove=["one"], tagadd=["new"]), ["two", "three", "new"]),
+            (METADATA.Overrides(tagadd=["one", "new"]), ["one", "two", "three", "new"]),
+            (METADATA.Overrides(tagremove=["one"], tagadd=["one"]), ["two", "three", "one"]),
+            (METADATA.Overrides(tagadd=["one"]), ["one", "two", "three"]),
+        )
+        for overrides, expected in cases:
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as temporary:
+                image = Path(temporary) / "image.png"
+                image.write_bytes(png([(b"PLTE", b"\xff\x00\x00")]))
+                OPERATIONS.edit_file(image, METADATA.Overrides(tagsreplace=["one", "two", "three"]))
+                OPERATIONS.edit_file(image, overrides)
+                self.assertEqual(METADATA.current_tags(METADATA.exif_json(image)), expected)
 
     def test_directory_tag_replacement_removes_old_tags_and_is_repeatable(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

@@ -529,15 +529,16 @@ def tag_override_arguments(overrides: Overrides) -> list[str]:
         return ["-XMP-digiKam:TagsList="]
     if overrides.tagsreplace:
         return [f"-XMP-digiKam:TagsList={tag}" for tag in validate_tags(overrides.tagsreplace)]
-    arguments = [f"-XMP-digiKam:TagsList-={tag}" for tag in validate_tags(overrides.tagremove)]
-    for tag in validate_tags(overrides.tagadd):
-        arguments.extend(
-            [
-                f"-XMP-digiKam:TagsList-={tag}",
-                f"-XMP-digiKam:TagsList+={tag}",
-            ]
-        )
-    return arguments
+    return [f"-XMP-digiKam:TagsList-={tag}" for tag in validate_tags(overrides.tagremove)]
+
+
+def tag_addition_arguments(existing: list[str], overrides: Overrides) -> list[str]:
+    kept = apply_tag_changes(existing, Overrides(tagremove=overrides.tagremove))
+    return [
+        f"-XMP-digiKam:TagsList+={tag}"
+        for tag in validate_tags(overrides.tagadd)
+        if tag not in kept
+    ]
 
 
 def apply_overrides(path: Path, overrides: Overrides) -> None:
@@ -554,8 +555,12 @@ def apply_overrides(path: Path, overrides: Overrides) -> None:
     if overrides.date is not None:
         command.extend(date_override_arguments(kind, before, overrides.date))
     command.extend(tag_override_arguments(overrides))
-    command.append(str(path))
-    run(command)
+    additions = tag_addition_arguments(current_tags(before), overrides)
+    if additions and overrides.tagremove:
+        # ExifTool inserts added tags where it removed one. A second run appends them.
+        run([*command, str(path)])
+        command = exif_write_base()
+    run([*command, *additions, str(path)])
 
 
 def _hash_png_chunk(
