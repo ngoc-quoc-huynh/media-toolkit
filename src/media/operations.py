@@ -1422,7 +1422,7 @@ def inspect_file(path_value: str | Path, *, show_all: bool, validate: bool) -> N
 
 def show_gps(path_value: str | Path) -> None:
     path = require_file(path_value)
-    run(
+    output = run(
         [
             require_tool("exiftool"),
             "-a",
@@ -1433,8 +1433,11 @@ def show_gps(path_value: str | Path) -> None:
             "-LocationInformation",
             str(path),
         ],
-        capture=False,
-    )
+        failure=unreadable(path),
+    ).stdout
+    print(output, end="")
+    if not re.search(r"GPSLatitude|GPSCoordinates|LocationInformation", output):
+        status(f"No GPS coordinates: {path}", "warning", stderr=True)
 
 
 def validation_files(path_value: str | Path) -> list[Path]:

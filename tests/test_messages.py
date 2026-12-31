@@ -1,6 +1,7 @@
 """Run the real command and tools, and check what a user reads."""
 
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -95,6 +96,19 @@ class MessageTests(unittest.TestCase):
         # A second, real change must still be applied.
         result = media(self.photo, "-x", "missing", "-g", "51.5,12.25", "--no-backup")
         self.assertEqual(result.stdout, f"Updated: {self.photo}\n")
+
+    def test_missing_gps_is_reported_without_adding_a_result(self) -> None:
+        message = f"No GPS coordinates: {self.photo}\n"
+        result = media("gps", self.photo)
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", message))
+        # Phones can write GPS fields without a position.
+        command = ["exiftool", "-q", "-overwrite_original", "-GPSVersionID=2 3 0 0", self.photo]
+        subprocess.run(command, check=True)
+        self.assertEqual(media("gps", self.photo).stderr, message)
+        self.assertEqual(media(self.photo, "-g", "51.5,12.25", "--no-backup").returncode, 0)
+        result = media("gps", self.photo)
+        self.assertEqual(result.stderr, "")
+        self.assertIn("51.5", result.stdout)
 
 
 if __name__ == "__main__":

@@ -103,7 +103,7 @@ You can combine GPS, date and tag in one command. Run `media --help` to see all 
 > For example, `media -t holiday` tags them all. Subfolders are not touched.
 
 - **GPS** is latitude, then longitude. South and west are negative. If a file has no
-  coordinates, `media gps` prints nothing.
+  coordinates, `media gps` says so.
 - **Dates** without a time are set to 12:00. For videos, enter the time in UTC. `media` then shows it
   in your local time.
 - **Rotation** sets a fixed angle and does not add to the current one. Use `-90` for clockwise,
