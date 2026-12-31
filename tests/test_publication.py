@@ -77,7 +77,9 @@ class PublicationTests(unittest.TestCase):
                     mock.patch.object(operations, "require_tool", return_value="ffmpeg"),
                     mock.patch.object(operations.subprocess, "Popen", return_value=process),
                     mock.patch.object(operations, "read_ffmpeg_output", side_effect=error),
-                    self.assertRaises(type(error)),
+                    self.assertRaises(
+                        MediaError if isinstance(error, UnicodeError) else type(error)
+                    ),
                 ):
                     operations.ffmpeg_run([])
                 process.kill.assert_called_once_with()

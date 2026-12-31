@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import time
+import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Literal, TextIO
@@ -16,24 +17,91 @@ BACKUP_HELP = "do not keep the original in backup/ beside the edited file"
 
 
 def interactive(stream: TextIO) -> bool:
-    return stream.isatty() and os.environ.get("TERM") not in {"dumb", "unknown"}
+    ci = os.environ.get("CI", "").lower()
+    return (
+        stream.isatty()
+        and ci in {"", "0", "false", "no", "off"}
+        and os.environ.get("TERM") not in {"dumb", "unknown"}
+    )
+
+
+def ansi_supported(stream: TextIO) -> bool:
+    """Use Windows escape sequences only when the console has VT processing enabled."""
+    if sys.platform != "win32":
+        return True
+    try:
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+
+        handle = msvcrt.get_osfhandle(stream.fileno())
+        mode = wintypes.DWORD()
+        return bool(
+            ctypes.windll.kernel32.GetConsoleMode(wintypes.HANDLE(handle), ctypes.byref(mode))
+            and mode.value & 4
+        )
+    except AttributeError, OSError, ValueError:
+        return False
+
+
+def safe_text(value: str) -> str:
+    """Escape control characters and undecodable bytes in filenames; keep all other text."""
+    return "".join(
+        repr(character)[1:-1] if unicodedata.category(character) in {"Cc", "Cs"} else character
+        for character in value
+    )
+
+
+def terminal_width(stream: TextIO) -> int:
+    try:
+        columns = os.get_terminal_size(stream.fileno()).columns
+    except AttributeError, OSError, ValueError:
+        columns = shutil.get_terminal_size(fallback=(120, 24)).columns
+    # Leave the last column free to avoid wrapping a progress line.
+    return max(1, columns - 1)
+
+
+def progress_prefix(stream: TextIO, width: int) -> str:
+    """Clear the current line, including on legacy Windows consoles without VT support."""
+    return "\x1b[2K\r" if ansi_supported(stream) else "\r" + " " * width + "\r"
+
+
+def fit_text(value: str, width: int) -> str:
+    """Clip plain text by terminal cells, keeping wide characters together."""
+    used = 0
+    result: list[str] = []
+    for character in value:
+        cells = (
+            0
+            if unicodedata.combining(character)
+            else 2
+            if unicodedata.east_asian_width(character) in {"W", "F"}
+            else 1
+        )
+        if used + cells > width:
+            break
+        result.append(character)
+        used += cells
+    return "".join(result)
 
 
 def styled(text: str, tone: Tone, stream: TextIO) -> str:
-    if not interactive(stream) or os.environ.get("NO_COLOR"):
+    if not interactive(stream) or os.environ.get("NO_COLOR") or not ansi_supported(stream):
         return text
     return f"\x1b[{COLORS[tone]}m{text}\x1b[0m"
 
 
 def status(message: str, tone: Tone = "info", *, stderr: bool = False) -> None:
     stream = sys.stderr if stderr else sys.stdout
+    # Preserve intentional line breaks in diagnostics while escaping other controls.
+    message = "\n".join(safe_text(line) for line in message.split("\n"))
     label, separator, detail = message.partition(":")
     print(styled(label + separator, tone, stream) + detail, file=stream, flush=True)
 
 
 def stage(message: str) -> None:
     if interactive(sys.stderr):
-        status(message, stderr=True)
+        status(fit_text(safe_text(message), terminal_width(sys.stderr)), stderr=True)
 
 
 def format_elapsed(seconds: float) -> str:
@@ -54,11 +122,7 @@ def frame_progress(
     started = last_update = time.monotonic()
     latest_count = 0
     latest_seconds = 0.0
-    try:
-        columns = os.get_terminal_size(sys.stderr.fileno()).columns
-    except OSError, ValueError:
-        columns = shutil.get_terminal_size(fallback=(120, 24)).columns
-    width = max(1, columns - 1)
+    width = terminal_width(sys.stderr)
 
     def render(count: int, now: float) -> None:
         elapsed = max(0.0, now - started)
@@ -97,7 +161,8 @@ def frame_progress(
         if len(" | ".join((*parts, elapsed_text))) <= width:
             parts.append(elapsed_text)
         print(
-            "\x1b[2K\r" + styled(" | ".join(parts), "info", sys.stderr),
+            progress_prefix(sys.stderr, width)
+            + styled(fit_text(" | ".join(parts), width), "info", sys.stderr),
             end="",
             file=sys.stderr,
             flush=True,
@@ -115,6 +180,9 @@ def frame_progress(
     render(0, started)
     try:
         yield update
-    finally:
+    except BaseException:
+        print(progress_prefix(sys.stderr, width), file=sys.stderr, flush=True)
+        raise
+    else:
         render(latest_count, time.monotonic())
         print(file=sys.stderr, flush=True)

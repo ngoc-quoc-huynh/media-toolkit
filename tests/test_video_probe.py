@@ -12,6 +12,10 @@ from media.core import MediaError
 
 
 class VideoProbeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        # These tests simulate an ANSI terminal even in CI and on Windows.
+        self.enterContext(mock.patch("media.console.ansi_supported", return_value=True))
+
     def read_frames(
         self,
         output: str,
@@ -43,7 +47,7 @@ class VideoProbeTests(unittest.TestCase):
         output = io.StringIO()
         output.isatty = lambda: True
         with (
-            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1", "CI": ""}),
             mock.patch("time.monotonic", side_effect=[10, 11, 11.2, 12, 13]),
             contextlib.redirect_stderr(output),
         ):
@@ -72,7 +76,7 @@ class VideoProbeTests(unittest.TestCase):
         )
         process.wait.return_value = 0
         with (
-            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1", "CI": ""}),
             mock.patch("time.monotonic", side_effect=[0, 1, 2, 3]),
             mock.patch.object(video_probe, "require_tool", return_value="ffprobe"),
             mock.patch.object(subprocess, "Popen", return_value=process),
@@ -111,7 +115,7 @@ class VideoProbeTests(unittest.TestCase):
                         "format": {"duration": format_duration},
                     }
                     with (
-                        mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+                        mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1", "CI": ""}),
                         mock.patch("time.monotonic", side_effect=[0, 1, 2, 3]),
                         mock.patch.object(video_probe, "require_tool", return_value="ffprobe"),
                         mock.patch.object(subprocess, "Popen", return_value=process),
@@ -136,7 +140,7 @@ class VideoProbeTests(unittest.TestCase):
         )
         process.wait.return_value = 0
         with (
-            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1", "CI": ""}),
             mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((80, 24))),
             mock.patch("time.monotonic", side_effect=[0, 1, 2]),
             mock.patch.object(video_probe, "require_tool", return_value="ffprobe"),
@@ -153,7 +157,7 @@ class VideoProbeTests(unittest.TestCase):
         output = io.StringIO()
         output.isatty = lambda: True
         with (
-            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1", "CI": ""}),
             contextlib.redirect_stderr(output),
             self.assertRaises(MediaError),
         ):
@@ -185,7 +189,7 @@ class VideoProbeTests(unittest.TestCase):
         frame = "best_effort_timestamp_time=0|duration_time=1|interlaced_frame=0\n"
         frames = frame + frame.replace("timestamp_time=0", "timestamp_time=1")
         with (
-            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1", "CI": ""}),
             mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((80, 24))),
             mock.patch("time.monotonic", side_effect=[0, 1, 2, 3]),
             contextlib.redirect_stderr(output),
@@ -208,7 +212,8 @@ class VideoProbeTests(unittest.TestCase):
 
         with (
             mock.patch.dict(
-                os.environ, {"TERM": "xterm", "NO_COLOR": "1", "COLUMNS": "0", "LINES": "0"}
+                os.environ,
+                {"TERM": "xterm", "NO_COLOR": "1", "CI": "", "COLUMNS": "0", "LINES": "0"},
             ),
             mock.patch("os.get_terminal_size", side_effect=terminal_size),
             contextlib.redirect_stdout(io.StringIO()),

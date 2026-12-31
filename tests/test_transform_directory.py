@@ -122,9 +122,7 @@ class DirectoryTransformTests(unittest.TestCase):
                 self.assertEqual(len(list(output.iterdir())), created)
                 self.assertEqual((output / "b.MOV").read_bytes(), b"encoded")
                 self.assertEqual(self.sources[0].read_bytes(), b"source video")
-                self.assertIn(
-                    f"{created} files created | {skipped} skipped", self.stdout.getvalue()
-                )
+                self.assertIn(f"{created} created | {skipped} skipped", self.stdout.getvalue())
                 if skipped:
                     self.assertIn("Skipped:", self.stderr.getvalue())
 
@@ -147,7 +145,7 @@ class DirectoryTransformTests(unittest.TestCase):
         ):
             self.assertEqual(cli.main(["hevc", str(self.root)]), 0)
         self.assertEqual(list((self.root / "hevc").iterdir()), [])
-        self.assertIn("0 files created | 2 skipped", self.stdout.getvalue())
+        self.assertIn("0 created | 2 skipped | 0 failed", self.stdout.getvalue())
         self.assertNotIn("Publishing:", self.stderr.getvalue())
 
     def test_hevc_batch_verification_failure_skips_only_failed_output(self) -> None:
@@ -166,7 +164,7 @@ class DirectoryTransformTests(unittest.TestCase):
         self.assertEqual((self.root / "hevc" / "a.mp4").read_bytes(), b"encoded")
         self.assertFalse((self.root / "hevc" / "b.MOV").exists())
         self.assertIn("verification failed", self.stderr.getvalue())
-        self.assertIn("1 files created | 1 skipped | 1 failures", self.stdout.getvalue())
+        self.assertIn("1 created | 0 skipped | 1 failed", self.stdout.getvalue())
 
     def test_both_batches_continue_after_media_and_io_failures_and_clean_temporaries(self) -> None:
         for mode in ("hevc", "remux"):
@@ -195,9 +193,7 @@ class DirectoryTransformTests(unittest.TestCase):
                     self.assertEqual((output / "b.MOV").read_bytes(), b"encoded")
                     self.assertEqual(self.sources[0].read_bytes(), b"source video")
                     self.assertIn(str(error), self.stderr.getvalue())
-                    self.assertIn(
-                        "1 files created | 1 skipped | 1 failures", self.stdout.getvalue()
-                    )
+                    self.assertIn("1 created | 0 skipped | 1 failed", self.stdout.getvalue())
 
     def test_preparation_interruption_is_not_skipped(self) -> None:
         with (
@@ -284,7 +280,7 @@ class DirectoryTransformTests(unittest.TestCase):
             source.write_bytes(content)
         self.run_directory()
         self.assertEqual(list((self.root / "remux").iterdir()), [])
-        self.assertIn("0 files created | 2 skipped", self.stdout.getvalue())
+        self.assertIn("0 created | 2 skipped | 0 failed", self.stdout.getvalue())
         self.assertIn("already faststart", self.stderr.getvalue())
         self.assertNotIn("Publishing:", self.stderr.getvalue())
         for source in self.sources:
@@ -330,9 +326,7 @@ class DirectoryTransformTests(unittest.TestCase):
                 self.assertEqual(len(outputs), created)
                 for output in outputs:
                     self.assertEqual(output.read_bytes(), b"transformed")
-                self.assertIn(
-                    f"{created} files created | {2 - created} skipped", self.stdout.getvalue()
-                )
+                self.assertIn(f"{created} created | {2 - created} skipped", self.stdout.getvalue())
 
     def test_output_directory_rejects_symlinks_and_regular_files(self) -> None:
         for mode in ("remux", "hevc"):
@@ -366,7 +360,7 @@ class DirectoryTransformTests(unittest.TestCase):
             self.run_directory()
         self.assertTrue(output.is_dir())
         self.assertEqual(list(output.iterdir()), [])
-        self.assertIn("0 files created | 2 skipped | 2 failures", self.stdout.getvalue())
+        self.assertIn("0 created | 0 skipped | 2 failed", self.stdout.getvalue())
 
     def test_new_output_directory_preserves_unrelated_file_on_failure(self) -> None:
         output = self.root / "remux" / "unrelated.txt"

@@ -22,9 +22,10 @@ def terminal() -> io.StringIO:
 
 class ConsoleTests(unittest.TestCase):
     def setUp(self) -> None:
-        environment = mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": ""})
+        environment = mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "", "CI": ""})
         environment.start()
         self.addCleanup(environment.stop)
+        self.enterContext(mock.patch.object(console, "ansi_supported", return_value=True))
 
     def test_colors_only_the_label_and_preserves_literal_detail(self) -> None:
         for tone, color in console.COLORS.items():
@@ -77,6 +78,67 @@ class ConsoleTests(unittest.TestCase):
             self.assertTrue(console.interactive(terminal()))
         with mock.patch.dict(os.environ, {"TERM": "dumb"}):
             self.assertFalse(console.interactive(terminal()))
+
+    def test_ci_and_non_ansi_terminals_do_not_emit_escape_sequences(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"CI": "true"}),
+            contextlib.redirect_stderr(terminal()) as output,
+        ):
+            console.stage("Verifying...")
+            console.status("Warning: example", "warning", stderr=True)
+            with console.frame_progress("Scanning") as update:
+                update(1, 1)
+        self.assertEqual(output.getvalue(), "Warning: example\n")
+        with (
+            mock.patch.object(console, "ansi_supported", return_value=False),
+            mock.patch.object(console, "terminal_width", return_value=8),
+            contextlib.redirect_stderr(terminal()) as output,
+        ):
+            console.status("Warning: example", "warning", stderr=True)
+            with console.frame_progress("Scanning") as update:
+                update(1, 1)
+        self.assertIn("Warning: example\n", output.getvalue())
+        self.assertIn("\r        \r", output.getvalue())
+        self.assertNotIn("\x1b", output.getvalue())
+
+    def test_control_characters_and_wide_filenames_are_safe(self) -> None:
+        self.assertEqual(console.fit_text("海a\u0301b", 3), "海a\u0301")
+        self.assertEqual(console.safe_text("clip\x1b[31m\n.mp4"), "clip\\x1b[31m\\n.mp4")
+        # macOS puts a narrow no-break space into screenshot names.
+        for name in ("10.00.00\u202fAM.png", "\U0001f469\u200d\U0001f4bb.jpg"):
+            self.assertEqual(console.safe_text(name), name)
+        with (
+            mock.patch.object(console, "terminal_width", return_value=8),
+            contextlib.redirect_stderr(terminal()) as output,
+        ):
+            console.stage("海海海海\x1b[31m")
+        self.assertNotIn("[31m", output.getvalue())
+        self.assertIn("海海海海", output.getvalue())
+
+    def test_inspection_and_validation_escape_filenames(self) -> None:
+        path = Path("clip\x1b[31m\n.jpg")
+        with (
+            mock.patch.object(operations, "require_file", return_value=path),
+            mock.patch.object(Path, "stat", return_value=mock.Mock(st_size=1)),
+            mock.patch.object(operations, "probe", return_value={}),
+            mock.patch.object(operations, "inspect_with_exiftool"),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            operations.inspect_file(path, show_all=False, validate=False)
+            operations.print_archive_result(path, ["invalid"])
+            operations.print_archive_summary([path], [path])
+        self.assertEqual(output.getvalue().count(console.safe_text(str(path))), 3)
+
+    def test_frame_progress_clears_on_interruption(self) -> None:
+        with (
+            contextlib.redirect_stderr(terminal()) as output,
+            self.assertRaises(KeyboardInterrupt),
+            console.frame_progress("Scanning", 2) as update,
+        ):
+            update(2, 2)
+            raise KeyboardInterrupt
+        self.assertTrue(output.getvalue().endswith("\x1b[2K\r\n"))
+        self.assertNotIn("100.0%", output.getvalue())
 
     def test_errors_keep_exit_status_and_stderr(self) -> None:
         with (
@@ -131,7 +193,7 @@ class ConsoleTests(unittest.TestCase):
                 interactive=True,
                 terminal_width=12,
             )
-        self.assertEqual(output.getvalue(), "\x1b[2K\r\x1b[36mEncoding: el\x1b[0m" * 2)
+        self.assertEqual(output.getvalue(), "\x1b[2K\r\x1b[36mEncoding: el\x1b[0m")
 
     def test_ffmpeg_diagnostics_are_bounded_and_exclude_progress(self) -> None:
         diagnostics = operations.read_ffmpeg_output(
@@ -192,7 +254,7 @@ class ConsoleTests(unittest.TestCase):
             mock.patch.dict(os.environ, {"TERM": "dumb"}),
             mock.patch.object(operations, "require_tool", return_value="ffmpeg"),
             mock.patch.object(operations.subprocess, "Popen", return_value=process),
-            mock.patch.object(operations.time, "monotonic", side_effect=[0, 1, 3]),
+            mock.patch.object(operations.time, "monotonic", side_effect=[0, 3]),
             contextlib.redirect_stdout(io.StringIO()) as output,
             contextlib.redirect_stderr(terminal()) as error,
         ):
@@ -247,6 +309,19 @@ class BatchOutputTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(), b"edited")
         self.assertEqual(sorted(self.directory.iterdir()), [*self.paths, self.backup])
 
+    def test_interactive_batch_shows_position_and_verification(self) -> None:
+        output = terminal()
+        with (
+            mock.patch.dict(os.environ, {"TERM": "xterm", "CI": "", "NO_COLOR": "1"}),
+            mock.patch.object(console, "ansi_supported", return_value=True),
+            contextlib.redirect_stderr(output),
+        ):
+            operations.edit_directory(self.directory, self.overrides, backup=False)
+        self.assertIn("[1/2] a.jpg", output.getvalue())
+        self.assertIn("[2/2] b.jpg", output.getvalue())
+        self.assertEqual(output.getvalue().count("Verifying metadata..."), 2)
+        self.assertIn("Publishing: 2 verified media files", output.getvalue())
+
     def test_preparation_failure_has_no_success_output_and_keeps_originals(self) -> None:
         self.verify.side_effect = [[], ["simulated metadata mismatch"]]
         with self.assertRaisesRegex(MediaError, "verification failed"):
@@ -300,6 +375,43 @@ class BatchOutputTests(unittest.TestCase):
 
 
 class ProgressTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.enterContext(mock.patch.dict(os.environ, {"CI": ""}))
+        self.enterContext(mock.patch.object(console, "ansi_supported", return_value=True))
+
+    def test_ffmpeg_invalid_encoding_is_reaped_and_cleared(self) -> None:
+        process = mock.Mock()
+        process.stderr = io.StringIO()
+        process.poll.return_value = None
+        error = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        with (
+            mock.patch.dict(os.environ, {"TERM": "xterm"}),
+            mock.patch.object(console, "ansi_supported", return_value=True),
+            mock.patch.object(operations, "require_tool", return_value="ffmpeg"),
+            mock.patch.object(operations.subprocess, "Popen", return_value=process) as popen,
+            mock.patch.object(operations, "read_ffmpeg_output", side_effect=error),
+            contextlib.redirect_stderr(terminal()) as stderr,
+            self.assertRaisesRegex(MediaError, "invalid UTF-8"),
+        ):
+            operations.ffmpeg_run(["input.mp4"])
+        self.assertEqual(popen.call_args.kwargs["encoding"], "utf-8")
+        process.kill.assert_called_once()
+        process.wait.assert_called_once()
+        self.assertTrue(process.stderr.closed)
+        self.assertEqual(stderr.getvalue(), "\x1b[2K\r\n")
+
+    def test_ffmpeg_percentage_requires_a_valid_duration(self) -> None:
+        progress = {"out_time": "00:00:25.000000", "speed": "0.50x"}
+        status = operations.ffmpeg_progress_status("Encoding", 0, progress, 100, True, now=2)
+        self.assertIn("25.0%", status)
+        self.assertIn("eta 00:02:30", status)
+        for duration in (None, 0, float("nan"), float("inf")):
+            status = operations.ffmpeg_progress_status(
+                "Encoding", 0, progress, duration, True, now=2
+            )
+            self.assertNotIn("%", status)
+            self.assertIn("eta --:--:--", status)
+
     def test_elapsed_time_format(self) -> None:
         self.assertEqual(operations.format_elapsed(0), "00:00:00")
         self.assertEqual(operations.format_elapsed(3661.9), "01:01:01")
@@ -349,7 +461,7 @@ class ProgressTests(unittest.TestCase):
         with (
             mock.patch.object(operations, "require_tool", return_value="ffmpeg"),
             mock.patch.object(operations.subprocess, "Popen", return_value=process),
-            mock.patch.object(operations.time, "monotonic", side_effect=[10.0, 11.0, 12.0, 13.0]),
+            mock.patch.object(operations.time, "monotonic", side_effect=[10.0, 13.0]),
             contextlib.redirect_stderr(io.StringIO()) as stderr,
         ):
             operations.ffmpeg_run(["-i", "input.mp4", "output.mp4"])

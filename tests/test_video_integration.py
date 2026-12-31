@@ -46,7 +46,8 @@ class VideoIntegrationTests(unittest.TestCase):
             output = io.StringIO()
             output.isatty = lambda: True
             with (
-                mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+                mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1", "CI": ""}),
+                mock.patch("media.console.ansi_supported", return_value=True),
                 mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((160, 24))),
                 contextlib.redirect_stderr(output),
                 contextlib.redirect_stdout(io.StringIO()) as stdout,
@@ -746,7 +747,7 @@ class VideoIntegrationTests(unittest.TestCase):
                 )
             write_metadata.assert_not_called()
             self.assertEqual(len(encodings), 2)
-            self.assertRegex(errors.getvalue(), r"Skipped: .*HEVC output is not smaller")
+            self.assertRegex(errors.getvalue(), r"Failed: .*HEVC output is not smaller")
             self.assertEqual(source.read_bytes(), original)
             self.assertEqual(
                 [path for path in source.parent.rglob("*") if path.is_file()], [source]
