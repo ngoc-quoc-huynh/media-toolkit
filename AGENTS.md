@@ -33,7 +33,7 @@
 - Add focused synthetic regressions for behavior changes, especially preservation and path safety.
 - Keep personal Xiaomi tests opt-in through `MEDIA_XIAOMI_FIXTURE`; never copy the fixture into this repository.
 - Use tools pinned in `mise.toml`. Before handing off implementation changes, run
-  `PYTHONWARNINGS=error mise exec -- make check` and review the diff.
+  `make check` and review the diff.
 
 ## Documentation and handoff
 

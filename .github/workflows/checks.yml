@@ -41,8 +41,6 @@ jobs:
           install_args: "python uv ruff github:jellyfin/jellyfin-ffmpeg http:qt-faststart http:exiftool http:bento4 pipx:mypy"
 
       - name: Check media
-        env:
-          PYTHONWARNINGS: error
         run: make check
 
       - name: Check installed command

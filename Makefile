@@ -2,6 +2,7 @@ PYTHON ?= python3
 
 .PHONY: check coverage install style
 
+check: export PYTHONWARNINGS = error
 check:
 	ruff check src tests
 	ruff format --check src tests
