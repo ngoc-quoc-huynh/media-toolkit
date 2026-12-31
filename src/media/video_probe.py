@@ -410,6 +410,14 @@ def frame_count(value: Any) -> int | None:
     return result if result >= 0 else None
 
 
+def frame_rate(stream: dict[str, Any]) -> float | None:
+    try:
+        rate = Fraction(str(stream.get("avg_frame_rate")))
+    except ValueError, ZeroDivisionError:
+        return None
+    return float(rate) if rate > 0 else None
+
+
 def stream_timing_tolerance(
     source_stream: dict[str, Any],
     target_stream: dict[str, Any],

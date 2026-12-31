@@ -217,8 +217,7 @@ class ConsoleTests(unittest.TestCase):
                 ["frame=42\n", "progress=continue\n", "progress=end\n"],
                 label="Encoding",
                 started=0,
-                duration_seconds=None,
-                show_eta=False,
+                total_frames=None,
                 interactive=True,
                 terminal_width=12,
             )
@@ -229,8 +228,7 @@ class ConsoleTests(unittest.TestCase):
             [*(f"diagnostic {i}\n" for i in range(100)), "frame=42\n", "progress=end\n"],
             label="Processing",
             started=0,
-            duration_seconds=None,
-            show_eta=False,
+            total_frames=None,
             interactive=False,
             terminal_width=80,
         )
@@ -429,27 +427,78 @@ class ProgressTests(unittest.TestCase):
         self.assertTrue(process.stderr.closed)
         self.assertEqual(stderr.getvalue(), "\x1b[2K\r\n")
 
-    def test_ffmpeg_percentage_requires_a_valid_duration(self) -> None:
-        progress = {"out_time": "00:00:25.000000", "speed": "0.50x"}
-        status = operations.ffmpeg_progress_status("Encoding", 0, progress, 100, True, now=2)
-        self.assertIn("25.0%", status)
-        self.assertIn("eta 00:02:30", status)
-        for duration in (None, 0, float("nan"), float("inf")):
-            status = operations.ffmpeg_progress_status(
-                "Encoding", 0, progress, duration, True, now=2
+    def progress(self, *frames: int, total: int | None = 180, width: int = 200) -> list[str]:
+        """Render one line per frame count, ten seconds apart."""
+        # FFmpeg reports the audio position here until the audio ends, then the video position.
+        lines = [
+            line
+            for index, frame in enumerate(frames)
+            for line in (
+                f"frame={frame}\n",
+                "fps=12.5\n",
+                f"out_time=00:00:0{5 - index}.900000\n",
+                "progress=continue\n",
             )
-            self.assertNotIn("%", status)
-            self.assertIn("eta --:--:--", status)
+        ]
+        with (
+            mock.patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}),
+            mock.patch.object(
+                operations.time, "monotonic", side_effect=[10 * i for i in range(1, 9)]
+            ),
+            contextlib.redirect_stderr(terminal()) as output,
+        ):
+            operations.read_ffmpeg_output(
+                lines,
+                label="Encoding",
+                started=0,
+                total_frames=total,
+                interactive=True,
+                terminal_width=width,
+            )
+        return output.getvalue().split("\x1b[2K\r")[1:]
+
+    def test_encoding_progress_follows_frames_and_never_goes_back(self) -> None:
+        self.assertEqual(
+            self.progress(45, 90, 180),
+            [
+                "Encoding: 25.0% | eta 00:00:30 | elapsed 00:00:10 | frame 45/180 | fps 12.5",
+                "Encoding: 50.0% | eta 00:00:20 | elapsed 00:00:20 | frame 90/180 | fps 12.5",
+                "Encoding: 100.0% | eta 00:00:00 | elapsed 00:00:30 | frame 180/180 | fps 12.5",
+            ],
+        )
+
+    def test_encoding_progress_without_a_first_frame_or_a_total(self) -> None:
+        self.assertEqual(
+            self.progress(0),
+            ["Encoding: 0.0% | eta --:--:-- | elapsed 00:00:10 | frame 0/180 | fps 12.5"],
+        )
+        self.assertEqual(
+            self.progress(45, total=None), ["Encoding: elapsed 00:00:10 | frame 45 | fps 12.5"]
+        )
+        # An estimated total can be a little too low.
+        self.assertIn("100.0% | eta 00:00:00", self.progress(181)[0])
+
+    def test_narrow_terminal_drops_whole_parts_and_keeps_the_percentage(self) -> None:
+        self.assertEqual(
+            self.progress(45, width=60), ["Encoding: 25.0% | eta 00:00:30 | elapsed 00:00:10"]
+        )
+        self.assertEqual(self.progress(45, width=20), ["Encoding: 25.0%"])
+
+    def test_expected_frames_are_counted_or_estimated(self) -> None:
+        for stream, duration, expected in (
+            ({"nb_frames": "180", "avg_frame_rate": "30/1"}, 9.0, 180),
+            ({"avg_frame_rate": "30000/1001"}, 10.0, 300),
+            ({"nb_frames": "0", "avg_frame_rate": "25/1"}, 2.0, 50),
+            ({"avg_frame_rate": "0/0"}, 10.0, None),
+            ({"avg_frame_rate": "25/1"}, None, None),
+            ({}, 10.0, None),
+        ):
+            with self.subTest(stream=stream, duration=duration):
+                self.assertEqual(operations.expected_frames(stream, duration), expected)
 
     def test_elapsed_time_format(self) -> None:
         self.assertEqual(operations.format_elapsed(0), "00:00:00")
         self.assertEqual(operations.format_elapsed(3661.9), "01:01:01")
-        self.assertEqual(operations.parse_ffmpeg_time("01:02:03.500000"), 3723.5)
-        self.assertEqual(
-            operations.estimated_remaining(100.0, "00:00:25.000000", "0.50x"),
-            150.0,
-        )
-        self.assertIsNone(operations.estimated_remaining(100.0, "N/A", "0x"))
 
     def test_ffmpeg_progress_includes_elapsed_time(self) -> None:
         process = mock.Mock()
@@ -472,15 +521,13 @@ class ProgressTests(unittest.TestCase):
                 operations.ffmpeg_run(
                     ["-i", "input.mp4", "output.mp4"],
                     label="Encoding",
-                    duration_seconds=10.0,
-                    show_eta=True,
+                    total_frames=336,
                 )
         command = popen.call_args.args[0]
         self.assertEqual(command[5:7], ["-stats_period", "1"])
         self.assertIn("-progress", command)
         self.assertIn("pipe:2", command)
-        self.assertIn("Encoding: elapsed 00:00:01", stderr.getvalue())
-        self.assertIn("eta 00:00:07", stderr.getvalue())
+        self.assertIn("Encoding: 12.5% | eta 00:00:07 | elapsed 00:00:01", stderr.getvalue())
         self.assertIn("Encoding complete: elapsed 00:00:03", stderr.getvalue())
 
     def test_ffmpeg_progress_is_not_emitted_when_redirected(self) -> None:

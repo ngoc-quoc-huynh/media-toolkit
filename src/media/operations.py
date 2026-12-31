@@ -2,9 +2,7 @@
 
 import errno
 import itertools
-import math
 import os
-import re
 import shlex
 import shutil
 import stat
@@ -89,6 +87,8 @@ from .video_args import (
 from .video_probe import (
     codecless_data_streams,
     effective_dimensions,
+    frame_count,
+    frame_rate,
     numeric_time,
     probe,
     track_number_map,
@@ -194,67 +194,38 @@ def publish(temporary: Path, target: OutputTarget) -> None:
     os.replace(temporary, output)
 
 
-def parse_ffmpeg_time(value: str | None) -> float | None:
-    if value is None:
-        return None
-    match = re.fullmatch(r"(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)", value.strip())
-    if match is None:
-        return None
-    hours, minutes, seconds = match.groups()
-    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-
-
-def estimated_remaining(
-    duration_seconds: float | None,
-    processed_time: str | None,
-    speed: str | None,
-) -> float | None:
-    processed_seconds = parse_ffmpeg_time(processed_time)
-    speed_text = (speed or "").strip()
-    speed_value = numeric_time(speed_text[:-1] if speed_text.endswith("x") else speed_text)
-    if (
-        duration_seconds is None
-        or not math.isfinite(duration_seconds)
-        or duration_seconds <= 0
-        or processed_seconds is None
-        or speed_value is None
-        or speed_value <= 0
-    ):
-        return None
-    remaining = max(0.0, duration_seconds - processed_seconds) / speed_value
-    return remaining if math.isfinite(remaining) else None
+def expected_frames(stream: dict[str, Any], duration_seconds: float | None) -> int | None:
+    """Fragmented videos do not count their frames, so estimate them from the duration."""
+    if counted := frame_count(stream.get("nb_frames")):
+        return counted
+    rate = frame_rate(stream)
+    return round(duration_seconds * rate) or None if duration_seconds and rate else None
 
 
 def ffmpeg_progress_status(
-    label: str,
-    started: float,
-    progress: dict[str, str],
-    duration_seconds: float | None,
-    show_eta: bool,
-    *,
-    now: float | None = None,
+    label: str, elapsed: float, progress: dict[str, str], total_frames: int | None, width: int
 ) -> str:
-    now = time.monotonic() if now is None else now
-    parts = [f"{label}: elapsed {format_elapsed(now - started)}"]
-    media_seconds = parse_ffmpeg_time(progress.get("out_time"))
-    if show_eta:
-        remaining = estimated_remaining(
-            duration_seconds, progress.get("out_time"), progress.get("speed")
+    """Put the most useful parts first and leave out whole parts that do not fit."""
+    parts: list[str] = []
+    frame = frame_count(progress.get("frame"))
+    # Count frames: FFmpeg's out_time covers every track and falls back when the audio ends.
+    if frame is not None and total_frames:
+        parts.append(f"{min(100.0, 100 * frame / total_frames):.1f}%")
+        remaining = (
+            format_elapsed(elapsed * (total_frames - frame) / frame) if frame else "--:--:--"
         )
-        parts.append(f"eta {format_elapsed(remaining) if remaining is not None else '--:--:--'}")
-        if (
-            duration_seconds is not None
-            and math.isfinite(duration_seconds)
-            and duration_seconds > 0
-            and media_seconds is not None
-        ):
-            parts.append(f"{min(100, 100 * media_seconds / duration_seconds):.1f}%")
-    if progress.get("out_time") not in {None, "N/A"} and media_seconds is not None:
-        parts.append(f"media {format_elapsed(media_seconds)}")
-    for name, display in (("frame", "frame"), ("fps", "fps"), ("speed", "speed")):
-        if progress.get(name) not in {None, "N/A"}:
-            parts.append(f"{display} {progress[name]}")
-    return " | ".join(parts)
+        parts.append(f"eta {remaining}")
+    parts.append(f"elapsed {format_elapsed(elapsed)}")
+    if frame is not None:
+        parts.append(f"frame {frame}/{total_frames}" if total_frames else f"frame {frame}")
+    if progress.get("fps") not in {None, "N/A"}:
+        parts.append(f"fps {progress['fps']}")
+    text = f"{label}: {parts[0]}"
+    for part in parts[1:]:
+        if len(text) + len(part) + 3 > width:
+            break
+        text += f" | {part}"
+    return text
 
 
 def read_ffmpeg_output(
@@ -262,8 +233,7 @@ def read_ffmpeg_output(
     *,
     label: str,
     started: float,
-    duration_seconds: float | None,
-    show_eta: bool,
+    total_frames: int | None,
     interactive: bool,
     terminal_width: int,
 ) -> deque[str]:
@@ -292,7 +262,7 @@ def read_ffmpeg_output(
                 now = time.monotonic()
                 if last_rendered is None or now - last_rendered >= 1:
                     status = ffmpeg_progress_status(
-                        label, started, progress, duration_seconds, show_eta, now=now
+                        label, now - started, progress, total_frames, terminal_width
                     )
                     print(
                         progress_prefix(sys.stderr, terminal_width)
@@ -311,8 +281,7 @@ def ffmpeg_run(
     arguments: Sequence[str],
     *,
     label: str = "Processing",
-    duration_seconds: float | None = None,
-    show_eta: bool = False,
+    total_frames: int | None = None,
 ) -> None:
     command = [
         require_tool("ffmpeg"),
@@ -348,8 +317,7 @@ def ffmpeg_run(
             process.stderr,
             label=label,
             started=started,
-            duration_seconds=duration_seconds,
-            show_eta=show_eta,
+            total_frames=total_frames,
             interactive=show_progress,
             terminal_width=width,
         )
@@ -493,7 +461,7 @@ def ffmpeg_transform(
     if camera_atoms:
         require_tool("mp4extract")
         require_tool("mp4edit")
-    duration_seconds: float | None = None
+    total_frames: int | None = None
     expected_dimensions: tuple[int, int] | None = None
     source_size = source.stat().st_size
     source_probe = probe(source)
@@ -507,13 +475,14 @@ def ffmpeg_transform(
     if mode == "remux":
         arguments = remux_arguments(source, temporary, rotation, dropped_indexes)
     elif mode == "hevc":
-        duration_seconds = numeric_time(source_probe.get("format", {}).get("duration"))
         if max_long_edge is not None and max_long_edge < 2:
             raise MediaError("--maxlongedge must be at least 2 pixels.")
         source_stream = video_stream(source_probe)
         assert source_stream is not None
         expected_dimensions = expected_hevc_dimensions(source_stream, max_long_edge)
         assert_hevc_supported(source_probe, max_long_edge=max_long_edge, source=source)
+        duration_seconds = numeric_time(source_probe.get("format", {}).get("duration"))
+        total_frames = expected_frames(source_stream, duration_seconds)
         arguments = hevc_arguments(
             source,
             temporary,
@@ -529,8 +498,7 @@ def ffmpeg_transform(
     ffmpeg_run(
         arguments,
         label="Encoding" if mode == "hevc" else "Remuxing",
-        duration_seconds=duration_seconds,
-        show_eta=mode == "hevc",
+        total_frames=total_frames,
     )
     if mode == "hevc":
         # Later steps rewrite only moov, so the complete output would be larger than this.
