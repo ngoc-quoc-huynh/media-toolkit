@@ -14,6 +14,31 @@ Tone = Literal["info", "success", "warning", "error"]
 COLORS = {"info": "36", "success": "32", "warning": "33", "error": "31"}
 OUTPUT_HELP = "Status colors are automatic in terminals; set NO_COLOR=1 to disable them."
 BACKUP_HELP = "do not keep the original in backup/ beside the edited file"
+DATE_HELP = "capture date/time (YYYY-MM-DD [HH:MM]; UTC for videos)"
+# Usage and purpose of each command, shared by `media --help` and `media COMMAND --help`.
+COMMANDS = {
+    "inspect": ("FILE [--all] [--validate]", "Show the details of a photo or video."),
+    "gps": ("FILE", "Show the GPS coordinates."),
+    "validate": (
+        "[FILE_OR_FOLDER] [--no-move-failed]",
+        "Check files and move those that fail into failed/.",
+    ),
+    "fix": ("[FILE_OR_FOLDER] [--dry-run]", "Rename photos that have the wrong extension."),
+    "gpsset": ("FILE LAT,LON", "Set the GPS coordinates, like -g."),
+    "dateset": ("FILE DATE", "Set the capture date, like -d."),
+    "tagadd": ("FILE TAG...", "Add tags, like -t."),
+    "tagremove": ("FILE TAG...", "Remove tags, like -x."),
+    "metadatacopy": ("SOURCE TARGET", "Copy details from one file to another, like -c."),
+    "remux": (
+        "[FILE_OR_FOLDER] [OUTPUT] [options]",
+        "Let videos start before they fully load (faststart). Keeps the quality.",
+    ),
+    "hevc": (
+        "[FILE_OR_FOLDER] [OUTPUT] [options]",
+        "Make videos smaller by encoding them as HEVC (H.265).",
+    ),
+    "verify": ("SOURCE OUTPUT", "Compare a converted or edited file with its original."),
+}
 
 
 def interactive(stream: TextIO) -> bool:

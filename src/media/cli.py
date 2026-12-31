@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from contextlib import nullcontext
 from pathlib import Path
 
-from .console import BACKUP_HELP, OUTPUT_HELP, status
+from .console import BACKUP_HELP, COMMANDS, DATE_HELP, OUTPUT_HELP, status
 from .core import MediaError, is_link, media_kind, reject_reparse_parents, require_file
 from .metadata import Overrides
 from .mp4 import REMUX_ROTATIONS
@@ -29,10 +29,8 @@ from .video_args import HEVC_RESOLUTIONS, resolution_max_long_edge
 
 
 def add_override_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("-g", "--gps")
-    parser.add_argument(
-        "-d", "--date", metavar="DATE", help="capture date/time (YYYY-MM-DD [HH:MM])"
-    )
+    parser.add_argument("-g", "--gps", metavar="LAT,LON", help="set GPS coordinates")
+    parser.add_argument("-d", "--date", metavar="DATE", help=DATE_HELP)
     parser.add_argument(
         "-t",
         "--tag",
@@ -42,9 +40,19 @@ def add_override_arguments(parser: argparse.ArgumentParser) -> None:
         action="append",
         default=[],
         metavar="TAG",
+        help="add a tag",
     )
-    parser.add_argument("-x", "--tagremove", action="append", default=[], metavar="TAG")
-    parser.add_argument("-T", "--tagsreplace", action="append", default=[], metavar="TAG")
+    parser.add_argument(
+        "-x", "--tagremove", action="append", default=[], metavar="TAG", help="remove a tag"
+    )
+    parser.add_argument(
+        "-T",
+        "--tagsreplace",
+        action="append",
+        default=[],
+        metavar="TAG",
+        help="replace all digiKam tags (repeat for multiple tags)",
+    )
     parser.add_argument("-C", "--tagsclear", action="store_true", help="remove all digiKam tags")
 
 
@@ -65,90 +73,82 @@ def overrides_from_args(args: argparse.Namespace) -> Overrides:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    def command(name: str, details: str = "") -> argparse.ArgumentParser:
+        return commands.add_parser(name, description=f"{COMMANDS[name][1]} {details}")
+
     parser = argparse.ArgumentParser(
         prog="media",
         description="Media Toolkit — manage photo and video metadata and conversions.",
         epilog=OUTPUT_HELP,
     )
     commands = parser.add_subparsers(dest="command", required=True)
-    item = commands.add_parser("inspect")
-    item.add_argument("file")
-    item.add_argument("--all", action="store_true", dest="show_all")
-    item.add_argument("--validate", action="store_true")
-    item = commands.add_parser("gps")
-    item.add_argument("file")
-    item = commands.add_parser(
+    item = command("inspect")
+    item.add_argument("file", metavar="FILE", help="photo or video")
+    item.add_argument("--all", action="store_true", dest="show_all", help="show all details")
+    item.add_argument(
+        "--validate", action="store_true", help="also let ExifTool check the metadata"
+    )
+    item = command("gps")
+    item.add_argument("file", metavar="FILE", help="photo or video")
+    item = command(
         "validate",
-        help="validate archive files and move failures into failed/",
-        description=(
-            "Check for missing, empty, incomplete, or invalid GPS coordinates, image "
-            "extensions, and faststart. Move failures into a local "
-            "failed/ subdirectory unless already validating inside a directory named failed."
-        ),
+        "A file fails if its GPS coordinates are missing or broken, if a photo has the wrong "
+        "extension, or if a video is not faststart. Files in a folder named failed stay there.",
     )
     item.add_argument(
         "path",
         nargs="?",
         default=".",
-        metavar="FILE_OR_DIRECTORY",
-        help="supported file or directory (default: current directory)",
+        metavar="FILE_OR_FOLDER",
+        help="photo, video or folder (default: current folder, without subfolders)",
     )
-    item.add_argument(
-        "--no-move-failed", action="store_true", help="report failures without moving files"
-    )
-    item = commands.add_parser(
-        "fix",
-        help="correct image extensions without changing file contents",
-        description="Rename mismatched image extensions only; leave file contents, GPS, dates, and videos unchanged.",
-    )
+    item.add_argument("--no-move-failed", action="store_true", help="only list files that fail")
+    item = command("fix", "Nothing else changes.")
     item.add_argument(
         "path",
         nargs="?",
         default=".",
-        metavar="FILE_OR_DIRECTORY",
-        help="supported image or directory (default: current directory; nonrecursive)",
+        metavar="FILE_OR_FOLDER",
+        help="photo or folder (default: current folder, without subfolders)",
     )
-    item.add_argument(
-        "--dry-run", action="store_true", help="preview renames without changing files"
-    )
-    item = commands.add_parser("gpsset")
-    item.add_argument("file")
-    item.add_argument("coordinates")
+    item.add_argument("--dry-run", action="store_true", help="show the new names without renaming")
+    item = command("gpsset")
+    item.add_argument("file", metavar="FILE", help="photo or video")
+    item.add_argument("coordinates", metavar="LAT,LON", help="such as 51.5,12.25")
     add_backup_argument(item)
-    item = commands.add_parser("dateset")
-    item.add_argument("file")
-    item.add_argument("capturedate", metavar="DATE", help="capture date/time (YYYY-MM-DD [HH:MM])")
+    item = command("dateset")
+    item.add_argument("file", metavar="FILE", help="photo or video")
+    item.add_argument("capturedate", metavar="DATE", help=DATE_HELP)
     add_backup_argument(item)
-    item = commands.add_parser("tagadd")
-    item.add_argument("file")
-    item.add_argument("tags", nargs="+")
+    item = command("tagadd")
+    item.add_argument("file", metavar="FILE", help="photo or video")
+    item.add_argument("tags", nargs="+", metavar="TAG", help="one or more tags")
     add_backup_argument(item)
-    item = commands.add_parser("tagremove")
-    item.add_argument("file")
-    item.add_argument("tags", nargs="+")
+    item = command("tagremove")
+    item.add_argument("file", metavar="FILE", help="photo or video")
+    item.add_argument("tags", nargs="+", metavar="TAG", help="one or more tags")
     add_backup_argument(item)
-    item = commands.add_parser("metadatacopy")
-    item.add_argument("source")
-    item.add_argument("target")
+    item = command("metadatacopy")
+    item.add_argument("source", metavar="SOURCE", help="file to copy from")
+    item.add_argument("target", metavar="TARGET", help="file to change")
     add_backup_argument(item)
-    item = commands.add_parser(
+    item = command(
         "remux",
-        description=(
-            "Remux videos without re-encoding. Directory batches skip already-faststart videos "
-            "unless metadata or rotation changes are requested. "
-            "Data tracks FFmpeg cannot copy (e.g. tmcd, GoPro fdsc) are dropped with a warning; "
-            "the timecode is rebuilt and verified. "
-            "Per-file conversion and verification failures are reported and skipped."
-        ),
+        "In a folder, videos that are already faststart are skipped unless you change "
+        "their details or rotation, and a failed video does not stop the others. "
+        "Data tracks that cannot be copied, such as GoPro fdsc, are left out with a warning.",
     )
     item.add_argument(
         "input",
         nargs="?",
-        metavar="FILE_OR_DIRECTORY",
-        help="video or directory (default: current directory; nonrecursive)",
+        metavar="FILE_OR_FOLDER",
+        help="video or folder (default: current folder, without subfolders)",
     )
     item.add_argument(
-        "output", nargs="?", help="file input only (default: remux/INPUT filename beside source)"
+        "output",
+        nargs="?",
+        metavar="OUTPUT",
+        help="new video, only for a single file (default: same name in remux/)",
     )
     item.add_argument(
         "-r",
@@ -156,29 +156,27 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         choices=REMUX_ROTATIONS,
         metavar="DEGREES",
-        help="set display rotation without re-encoding (positive is counter-clockwise)",
+        help="set the rotation: -90 (clockwise), 90, 180 or 0",
     )
-    item.add_argument("--force", action="store_true")
+    item.add_argument("--force", action="store_true", help="replace an existing output")
     add_override_arguments(item)
-    item = commands.add_parser(
+    item = command(
         "hevc",
-        description=(
-            "Convert progressive video to HEVC; missing field order is verified by decoding every frame. "
-            "Interactive frame scans show counts, elapsed time, percentage and ETA using frame totals or video duration. "
-            "Directory batches skip already-HEVC videos that need no downscaling. "
-            "Data tracks FFmpeg cannot copy (e.g. tmcd, GoPro fdsc) are dropped with a warning; "
-            "the timecode is rebuilt and verified. "
-            "Per-file conversion and verification failures are reported and skipped."
-        ),
+        "In a folder, videos that are already HEVC are skipped unless -r scales them down, "
+        "and a failed video does not stop the others. "
+        "Data tracks that cannot be copied, such as GoPro fdsc, are left out with a warning.",
     )
     item.add_argument(
         "input",
         nargs="?",
-        metavar="FILE_OR_DIRECTORY",
-        help="video or directory (default: current directory; nonrecursive)",
+        metavar="FILE_OR_FOLDER",
+        help="video or folder (default: current folder, without subfolders)",
     )
     item.add_argument(
-        "output", nargs="?", help="file input only (default: hevc/INPUT filename beside source)"
+        "output",
+        nargs="?",
+        metavar="OUTPUT",
+        help="new video, only for a single file (default: same name in hevc/)",
     )
     hevc_size = item.add_mutually_exclusive_group()
     hevc_size.add_argument(
@@ -186,21 +184,26 @@ def build_parser() -> argparse.ArgumentParser:
         "--resolution",
         choices=HEVC_RESOLUTIONS,
         default="source",
-        help="output resolution limit (default: source)",
+        help="scale larger videos down to 1080p (default: keep the size)",
     )
     hevc_size.add_argument("--maxlongedge", type=int, help=argparse.SUPPRESS)
-    item.add_argument("--force", action="store_true")
+    item.add_argument("--force", action="store_true", help="replace an existing output")
     add_override_arguments(item)
-    item = commands.add_parser("verify")
-    item.add_argument("source")
-    item.add_argument("output")
-    item.add_argument("--mode", choices=("auto", "hevc", "remux", "metadata"), default="auto")
+    item = command("verify")
+    item.add_argument("source", metavar="SOURCE", help="original file")
+    item.add_argument("output", metavar="OUTPUT", help="converted or edited file")
+    item.add_argument(
+        "--mode",
+        choices=("auto", "hevc", "remux", "metadata"),
+        default="auto",
+        help="how the output was made (default: detect it)",
+    )
     item.add_argument(
         "--rotate",
         type=int,
         choices=REMUX_ROTATIONS,
         metavar="DEGREES",
-        help="expected image or remux display rotation",
+        help="rotation you set: -90, 90, 180 or 0",
     )
     verify_size = item.add_mutually_exclusive_group()
     verify_size.add_argument(
@@ -208,28 +211,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--resolution",
         choices=HEVC_RESOLUTIONS,
         default="source",
-        help="expected HEVC resolution limit (default: source)",
+        help="resolution you converted with (default: source)",
     )
     verify_size.add_argument("--maxlongedge", type=int, help=argparse.SUPPRESS)
     return parser
-
-
-COMMAND_NAMES = frozenset(
-    {
-        "inspect",
-        "gps",
-        "validate",
-        "fix",
-        "gpsset",
-        "dateset",
-        "tagadd",
-        "tagremove",
-        "metadatacopy",
-        "remux",
-        "hevc",
-        "verify",
-    }
-)
 
 
 def command_main(argv: Sequence[str]) -> int:
@@ -312,7 +297,7 @@ def command_main(argv: Sequence[str]) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
-    if arguments and arguments[0] in COMMAND_NAMES:
+    if arguments and arguments[0] in COMMANDS:
         return command_main(arguments)
     if arguments == ["--update"]:
         update()

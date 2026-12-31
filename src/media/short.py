@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import VERSION_LABEL
-from .console import BACKUP_HELP, OUTPUT_HELP
+from .console import BACKUP_HELP, COMMANDS, DATE_HELP, OUTPUT_HELP
 from .metadata import IMAGE_ROTATIONS, Overrides
 from .operations import edit_directory, edit_file, inspect_file, metadata_copy
 
@@ -16,50 +16,63 @@ from .operations import edit_directory, edit_file, inspect_file, metadata_copy
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="media",
-        description="Media Toolkit — inspect a file or edit photo and video metadata.",
+        description="Media Toolkit — show and edit photo and video details, and convert videos.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""specialized commands:
-  media inspect FILE [--all] [--validate]
-  media gps FILE
-  media validate [FILE_OR_DIRECTORY] [--no-move-failed]
-    Move failures into failed/ unless already inside a directory named failed.
-  media fix [FILE_OR_DIRECTORY] [--dry-run]
-  media tagadd|tagremove FILE TAG...
-  media metadatacopy SOURCE TARGET
-  media remux INPUT OUTPUT [options]
-  media hevc INPUT OUTPUT [options]
-  media verify SOURCE OUTPUT"""
+        epilog="commands:\n"
+        + "\n".join(f"  media {name} {use}\n      {text}" for name, (use, text) in COMMANDS.items())
+        + '\n\nRun "media COMMAND --help" to see all options of a command.'
         + "\n\n"
         + OUTPUT_HELP
-        + "\nMulti-file edits end with an updated-file count and elapsed time after publication."
+        + "\nEdits without FILE change every photo and video in the current folder."
+        + "\nOriginals go in backup/."
         + "\nSet MEDIA_NO_UPDATE_CHECK=1 to turn off the daily check for a new version.",
     )
     parser.add_argument("--version", action="version", version=VERSION_LABEL)
     parser.add_argument(
         "--update", action="store_true", help="check for a new version and install it"
     )
-    parser.add_argument("file", nargs="?")
-    parser.add_argument("-g", "--gps")
+    parser.add_argument("file", nargs="?", help="photo or video to inspect or edit")
+    parser.add_argument("-g", "--gps", metavar="LAT,LON", help="set GPS coordinates")
     parser.add_argument(
         "-r",
         "--rotate",
         type=int,
         choices=IMAGE_ROTATIONS,
         metavar="DEGREES",
-        help="set absolute image display rotation without re-encoding; requires FILE",
+        help="set the photo rotation: -90 (clockwise), 90, 180 or 0; needs FILE",
     )
     parser.add_argument(
         "-d",
         "--date",
         metavar="DATE",
-        help="capture date/time (YYYY-MM-DD [HH:MM])",
+        help=DATE_HELP,
     )
-    parser.add_argument("-t", "--tag", "--tags", action="append", default=[])
-    parser.add_argument("-x", "--tagremove", action="append", default=[])
-    parser.add_argument("-T", "--tagsreplace", action="append", default=[])
+    parser.add_argument("-t", "--tag", "--tags", action="append", default=[], help="add a tag")
+    parser.add_argument(
+        "-x", "--tagremove", action="append", default=[], metavar="TAG", help="remove a tag"
+    )
+    parser.add_argument(
+        "-T",
+        "--tagsreplace",
+        action="append",
+        default=[],
+        metavar="TAG",
+        help="replace all digiKam tags (repeat for multiple tags)",
+    )
     parser.add_argument("-C", "--tagsclear", action="store_true", help="remove all digiKam tags")
-    parser.add_argument("-m", "--tag-mode", choices=("append", "replace"))
-    parser.add_argument("-c", "--copy-meta", nargs=2, metavar=("SOURCE", "TARGET"))
+    parser.add_argument(
+        "-m",
+        "--tag-mode",
+        choices=("append", "replace"),
+        help="with -t: add to the current tags (default) or replace them",
+    )
+    parser.add_argument(
+        "-c",
+        "--copy-meta",
+        nargs=2,
+        metavar=("SOURCE", "TARGET"),
+        help="copy details from one file to another",
+    )
     parser.add_argument("--no-backup", action="store_false", dest="backup", help=BACKUP_HELP)
     return parser
 
@@ -95,7 +108,7 @@ def _validate_args(
     if args.copy_meta is not None and editing:
         parser.error("--copy-meta cannot be combined with metadata changes")
     if args.copy_meta is None and args.file is None and not editing:
-        parser.error("provide a file or metadata changes for the current directory")
+        parser.error("name a photo or video, or run media --help to see all options")
 
 
 def _overrides(args: argparse.Namespace) -> Overrides:

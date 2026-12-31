@@ -26,7 +26,7 @@ First release with downloads for Mac (Apple Silicon) and Windows (x64). They inc
 - `media validate`, `media remux` and the checks after `media hevc` are faster.
 - An edit stops if it would change anything you did not ask for.
 - Copying details to another photo with `-c` no longer changes that photo's colors.
-- Errors give the cause instead of an internal command.
+- `media --help` uses plain words. Errors give the cause instead of an internal command.
 - Edits that change nothing say so and leave the file alone.
 - `media gps` says when a file has no coordinates.
 

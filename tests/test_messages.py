@@ -110,6 +110,34 @@ class MessageTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         self.assertIn("51.5", result.stdout)
 
+    def test_help_explains_every_command(self) -> None:
+        overview = media("--help").stdout
+        commands = overview.split("\ncommands:\n")[1].split("\n\n")[0].splitlines()
+        explained = {
+            usage.split()[1]: text.strip()
+            for usage, text in zip(commands[::2], commands[1::2], strict=True)
+        }
+        self.assertEqual(
+            list(explained),
+            [
+                *("inspect", "gps", "validate", "fix", "gpsset", "dateset", "tagadd"),
+                *("tagremove", "metadatacopy", "remux", "hevc", "verify"),
+            ],
+        )
+        for command, text in explained.items():
+            with self.subTest(command=command):
+                self.assertTrue(text.endswith("."))
+                detailed = " ".join(media(command, "--help").stdout.split())
+                self.assertIn(text, detailed)
+                self.assertNotIn("DIRECTORY", detailed)
+        for line in overview.splitlines():
+            self.assertLessEqual(len(line), 80)
+
+    def test_media_alone_points_to_the_help(self) -> None:
+        result = media()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("media --help", result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
