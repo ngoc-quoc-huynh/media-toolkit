@@ -4,7 +4,6 @@ import hashlib
 import json
 import math
 import re
-import shlex
 import subprocess
 import tempfile
 from collections.abc import Callable, Sequence
@@ -14,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .console import frame_progress
-from .core import TOOL_READ_TIMEOUT, MediaError, require_tool, run
+from .core import TOOL_READ_TIMEOUT, MediaError, require_tool, run, tool_failure, unreadable
 from .mp4 import stream_rotation
 
 TIMING_ROUNDING_TOLERANCE = 0.002
@@ -269,10 +268,7 @@ def read_probe_lines(
         diagnostics.seek(0)
         detail = diagnostics.read().strip()
     if returncode:
-        raise MediaError(
-            f"Command failed ({returncode}): {shlex.join(command)}"
-            + (f"\n{detail}" if detail else "")
-        )
+        raise MediaError(tool_failure(command, returncode, detail))
     if reject_diagnostics and detail:
         raise MediaError(f"Could not reliably decode video frames for {command[-1]}: {detail}")
 
@@ -463,6 +459,7 @@ def probe(path: Path) -> dict[str, Any]:
             str(path),
         ],
         timeout=TOOL_READ_TIMEOUT,
+        failure=unreadable(path),
     ).stdout
     try:
         return json.loads(output)

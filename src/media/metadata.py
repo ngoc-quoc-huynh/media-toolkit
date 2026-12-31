@@ -15,7 +15,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from .core import TOOL_READ_TIMEOUT, MediaError, media_kind, require_tool, run
+from .core import TOOL_READ_TIMEOUT, MediaError, media_kind, require_tool, run, unreadable
 from .mp4 import Box, Mp4Layout, box_hash, direct_boxes, mp4_layout, restore_track_headers
 
 GPS_LATITUDE_TAG = "GPS:GPSLatitude"
@@ -143,7 +143,8 @@ def exif_json(
 ) -> dict[str, Any]:
     command = [*_exif_read_command(tags, numeric=numeric, binary=binary), str(path)]
     try:
-        values = json.loads(run(command, timeout=TOOL_READ_TIMEOUT).stdout)
+        result = run(command, timeout=TOOL_READ_TIMEOUT, failure=unreadable(path))
+        values = json.loads(result.stdout)
     except json.JSONDecodeError as error:
         raise MediaError(f"ExifTool returned invalid JSON for {path}: {error}") from error
     return values[0] if values else {}

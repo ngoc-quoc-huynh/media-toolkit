@@ -239,7 +239,7 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(diagnostics.maxlen, 50)
         self.assertEqual(list(diagnostics), [f"diagnostic {i}" for i in range(50, 100)])
 
-    def test_ffmpeg_failure_retains_command_and_last_diagnostics(self) -> None:
+    def test_ffmpeg_failure_shows_the_last_diagnostics_without_the_command(self) -> None:
         process = mock.Mock()
         process.stderr = io.StringIO("".join(f"diagnostic {i}\n" for i in range(60)))
         process.wait.return_value = 1
@@ -254,13 +254,13 @@ class ConsoleTests(unittest.TestCase):
             operations.ffmpeg_run(["-i", "input clip.mp4", "output.mp4"])
         self.assertEqual(output.getvalue(), "")
         self.assertEqual(error.getvalue(), "Processing failed: elapsed 00:00:03\n")
-        self.assertIn("Command failed (1): ffmpeg", str(raised.exception))
-        self.assertIn("'input clip.mp4'", str(raised.exception))
+        self.assertTrue(str(raised.exception).startswith("ffmpeg failed (exit code 1):\n"))
+        self.assertNotIn("-i", str(raised.exception))
         self.assertNotIn("diagnostic 9\n", str(raised.exception))
         self.assertIn("diagnostic 10\n", str(raised.exception))
         self.assertTrue(str(raised.exception).endswith("diagnostic 59"))
 
-    def test_ffmpeg_launch_failure_includes_command_without_success_output(self) -> None:
+    def test_ffmpeg_launch_failure_names_the_tool_without_success_output(self) -> None:
         with (
             mock.patch.object(operations, "require_tool", return_value="/tools/ffmpeg"),
             mock.patch.object(
@@ -271,9 +271,7 @@ class ConsoleTests(unittest.TestCase):
             self.assertRaises(MediaError) as raised,
         ):
             operations.ffmpeg_run(["-i", "input clip.mp4", "output.mp4"])
-        self.assertIn("Could not run /tools/ffmpeg", str(raised.exception))
-        self.assertIn("-i 'input clip.mp4' output.mp4", str(raised.exception))
-        self.assertTrue(str(raised.exception).endswith(": permission denied"))
+        self.assertEqual(str(raised.exception), "Could not run /tools/ffmpeg: permission denied")
         self.assertEqual(output.getvalue(), "")
         self.assertEqual(error.getvalue(), "")
 

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from .core import VIDEO_EXTENSIONS, MediaError
+from .core import VIDEO_EXTENSIONS, MediaError, unreadable
 
 XIAOMI_PREFIXES = (b"com.android.", b"com.xiaomi.", b"xiaomi.")
 REMUX_ROTATIONS = (0, -90, 90, 180)
@@ -53,14 +53,14 @@ class Mp4Layout:
 
 def read_box(stream: BinaryIO, path: Path, position: int, limit: int) -> Box:
     if limit - position < 8:
-        raise MediaError(f"Truncated MP4 box header at byte {position}: {path}")
+        raise MediaError(unreadable(path, f"truncated MP4 box header at byte {position}"))
     stream.seek(position)
     header = stream.read(16)
     size32, kind_bytes = struct.unpack(">I4s", header[:8])
     header_size = 8
     if size32 == 1:
         if len(header) < 16:
-            raise MediaError(f"Truncated extended MP4 box at byte {position}: {path}")
+            raise MediaError(unreadable(path, f"truncated extended MP4 box at byte {position}"))
         size = struct.unpack(">Q", header[8:16])[0]
         header_size = 16
     elif size32 == 0:
@@ -69,7 +69,7 @@ def read_box(stream: BinaryIO, path: Path, position: int, limit: int) -> Box:
         size = size32
     if size < header_size or position + size > limit:
         kind = kind_bytes.decode("latin-1")
-        raise MediaError(f"Invalid {kind!r} box at byte {position} with size {size}: {path}")
+        raise MediaError(unreadable(path, f"invalid {kind!r} box at byte {position}"))
     return Box(kind_bytes.decode("latin-1"), position, size, header_size)
 
 
@@ -92,7 +92,7 @@ def mp4_layout(path: Path) -> Mp4Layout:
     top_level = read_boxes(path)
     moov = [box for box in top_level if box.kind == "moov"]
     if len(moov) != 1:
-        raise MediaError(f"Expected one top-level moov box, found {len(moov)}: {path}")
+        raise MediaError(unreadable(path, f"expected one moov box, found {len(moov)}"))
     return Mp4Layout(top_level, read_boxes(path, moov[0].payload_offset, moov[0].end))
 
 

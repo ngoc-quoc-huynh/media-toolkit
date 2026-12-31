@@ -14,7 +14,7 @@ class RunTimeoutTests(unittest.TestCase):
     def test_timeout_kills_slow_command_and_reports_it(self) -> None:
         command = [sys.executable, "-c", "import time; time.sleep(30)"]
         started = time.monotonic()
-        with self.assertRaisesRegex(CORE.MediaError, r"^Timed out after 0\.2s: .*sleep\(30\)"):
+        with self.assertRaisesRegex(CORE.MediaError, r"^Timed out after 0\.2s: python[\d.]*$"):
             CORE.run(command, timeout=0.2)
         self.assertLess(time.monotonic() - started, 10)
 

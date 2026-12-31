@@ -4,7 +4,6 @@ import errno
 import itertools
 import os
 import re
-import shlex
 import shutil
 import stat
 import subprocess
@@ -43,6 +42,7 @@ from .core import (
     require_tool,
     require_writable_file,
     run,
+    tool_failure,
     unreadable,
 )
 from .metadata import (
@@ -316,7 +316,7 @@ def ffmpeg_run(
             bufsize=1,
         )
     except OSError as error:
-        raise MediaError(f"Could not run {shlex.join(command)}: {error}") from error
+        raise MediaError(f"Could not run {command[0]}: {error}") from error
 
     assert process.stderr is not None
     try:
@@ -352,10 +352,7 @@ def ffmpeg_run(
     )
     if returncode:
         detail = "\n".join(diagnostics).strip()
-        raise MediaError(
-            f"Command failed ({returncode}): {shlex.join(command)}"
-            + (f"\n{detail}" if detail else "")
-        )
+        raise MediaError(tool_failure(command, returncode, detail))
 
 
 def format_size(size: int) -> str:
@@ -853,7 +850,9 @@ def transform_directory(
                     raise
                 except (MediaError, OSError) as error:
                     failures += 1
-                    status(f"Failed: {source}: {error}", "error", stderr=True)
+                    reason = str(error)
+                    name = "" if str(source) in reason else f"{source}: "
+                    status(f"Failed: {name}{reason}", "error", stderr=True)
                     continue
                 prepared.append(item)
             created = len(prepared)
@@ -889,7 +888,8 @@ def metadata_copy(
     temporary = temporary_output(target)
     try:
         shutil.copy2(target, temporary)
-        copy_metadata_with_exiftool(source, temporary)
+        with explained_errors(temporary, target, source):
+            copy_metadata_with_exiftool(source, temporary)
         baseline = None
         if source.suffix.lower() in VIDEO_EXTENSIONS and detects_camera_atoms(source):
             baseline = restore_camera_atoms(source, temporary)
@@ -925,6 +925,34 @@ def has_media_content(path: Path, metadata: dict[str, Any]) -> bool:
     return str(metadata.get("File:MIMEType", "")).startswith(expected)
 
 
+def file_problem(path: Path) -> str | None:
+    """Find a reason in the file itself for a failed edit."""
+    try:
+        metadata = exif_json(path)
+        if not has_media_content(path, metadata):
+            return unreadable(path)
+        suffix = path.suffix.lower()
+        if suffix in IMAGE_EXTENSIONS and image_extension(path, metadata) != suffix:
+            return (
+                f"Wrong extension: {path} is really a {metadata['File:FileType']} file. "
+                "Correct it with media fix, then try again."
+            )
+    except MediaError:
+        pass
+    return None
+
+
+@contextmanager
+def explained_errors(temporary: Path, *paths: Path) -> Iterator[None]:
+    """Report problems of the files the user named, not of the temporary copy."""
+    try:
+        yield
+    except MediaError as error:
+        problem = next(filter(None, map(file_problem, paths)), None)
+        message = problem or str(error).replace(str(temporary), str(paths[0]))
+        raise MediaError(message) from error
+
+
 def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
     path = require_writable_file(path_value)
     media_kind(path)
@@ -935,7 +963,8 @@ def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
     temporary = temporary_output(path)
     try:
         shutil.copy2(path, temporary)
-        apply_overrides(temporary, overrides)
+        with explained_errors(temporary, path):
+            apply_overrides(temporary, overrides)
         stage("Verifying metadata...")
         errors = compare_metadata(path, temporary, overrides, mode="edit")
         if errors:

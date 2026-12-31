@@ -1,7 +1,6 @@
 """Shared media types, path validation, and external-tool execution."""
 
 import os
-import shlex
 import shutil
 import stat
 import subprocess
@@ -32,6 +31,12 @@ def unreadable(path: Path, reason: str = "") -> str:
     )
 
 
+def tool_failure(command: Sequence[str], returncode: int, detail: str) -> str:
+    """Name the tool, not its long command line, which no user typed."""
+    message = f"{Path(command[0]).stem} failed (exit code {returncode})"
+    return f"{message}:\n{detail}" if detail else f"{message}."
+
+
 def exiftool_input(arguments: Sequence[str]) -> str:
     """One argument per line, escaped so that ExifTool reads back exactly the same text."""
     escapes = str.maketrans({"\\": r"\\", "\n": r"\n", "\r": r"\r"})
@@ -45,7 +50,9 @@ def run(
     check: bool = True,
     cwd: Path | None = None,
     timeout: float | None = None,
+    failure: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    """Run a tool; `failure` explains to the user what a failed command means."""
     arguments, standard_input = list(command), None
     if WINDOWS and Path(command[0]).stem == "exiftool":
         # ExifTool reads its Windows command line in the system code page, but its input in UTF-8.
@@ -65,15 +72,13 @@ def run(
         )
     except subprocess.TimeoutExpired as error:
         # subprocess.run has already killed and reaped the child.
-        raise MediaError(f"Timed out after {timeout:g}s: {shlex.join(command)}") from error
+        raise MediaError(f"Timed out after {timeout:g}s: {Path(command[0]).stem}") from error
     except (OSError, UnicodeError) as error:
         raise MediaError(f"Could not run {command[0]}: {error}") from error
     if check and result.returncode:
         detail = (result.stderr or result.stdout or "").strip()
-        raise MediaError(
-            f"Command failed ({result.returncode}): {shlex.join(command)}"
-            + (f"\n{detail}" if detail else "")
-        )
+        reason = tool_failure(command, result.returncode, detail)
+        raise MediaError(f"{failure}\n{reason}" if failure else reason)
     return result
 
 
