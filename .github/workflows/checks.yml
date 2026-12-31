@@ -1,4 +1,4 @@
-name: Media
+name: Media Toolkit
 
 on:
   pull_request:
@@ -8,6 +8,7 @@ on:
     paths:
       - "src/**"
       - "tests/**"
+      - "scripts/**"
       - "Makefile"
       - "mise.toml"
       - "mise.lock"
@@ -24,7 +25,7 @@ concurrency:
 
 jobs:
   checks:
-    name: Media checks
+    name: Media Toolkit checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
 

@@ -1,0 +1,107 @@
+name: Verify Media Toolkit builds
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: "2026.12.22"
+          install_args: "python uv ruff github:jellyfin/jellyfin-ffmpeg http:qt-faststart http:exiftool http:bento4 pipx:mypy"
+      - name: Check media
+        run: make check
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: "2026.12.22"
+          install_args: "python github:jellyfin/jellyfin-ffmpeg http:qt-faststart http:exiftool http:bento4"
+      - name: Build and verify installed application
+        run: make macos
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: dist/media-toolkit-macos-arm64.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5.8.0
+        with:
+          version: "2026.12.22"
+          install_args: "python github:GyanD/codexffmpeg http:exiftool http:bento4"
+      - name: Build and test the Windows installer
+        shell: pwsh
+        run: |
+          $python = Join-Path (mise where python) 'python.exe'
+          $env:PYTHONPATH = 'src'
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          & $python scripts/build_windows.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $python tests/installer.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/media-toolkit-windows-x64-setup.exe
+          compression-level: 0
+          if-no-files-found: error
+
+  draft:
+    name: Create draft release
+    if: github.event_name == 'push'
+    needs: [verify, macos, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create a draft with both downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          grep -qxF "__version__ = \"${TAG#v}\"" src/media/__init__.py ||
+            { echo "::error::Tag $TAG does not match src/media/__init__.py"; exit 1; }
+          awk -v heading="[${TAG#v}]" \
+            '$1 == "##" { found = $2 == heading; next } found' CHANGELOG.md > notes.md
+          grep -q '^- ' notes.md ||
+            { echo "::error::CHANGELOG.md has no entries for $TAG"; exit 1; }
+          printf '\n[Licenses and source code of the bundled programs](%s)\n' \
+            "https://github.com/$GH_REPO/blob/$TAG/THIRD_PARTY.md" >> notes.md
+          gh run download "$GITHUB_RUN_ID" --dir files
+          gh release create "$TAG" files/*/* --draft --verify-tag --title "$TAG" \
+            --notes-file notes.md

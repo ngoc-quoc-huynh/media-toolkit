@@ -1,0 +1,27 @@
+# Changelog
+
+## Unreleased
+
+First release with downloads for Mac (Apple Silicon) and Windows (x64). They include everything
+`media` needs.
+
+### Breaking
+
+- Edits keep the original in a `backup` folder beside the file. Use `--no-backup` to turn this off.
+- The app is now called Media Toolkit, and `media --version` prints that name. The command is still
+  `media`.
+- Folder summaries look different, such as `12 created | 3 skipped | 1 failed`.
+
+### Added
+
+- Folder conversions show the current file and a percentage.
+
+### Changed
+
+- `media validate`, `media remux` and the checks after `media hevc` are faster.
+- An edit stops if it would change anything you did not ask for.
+- Copying details to another photo with `-c` no longer changes that photo's colors.
+
+### Fixed
+
+- Hidden control characters in file names can no longer affect your terminal.
