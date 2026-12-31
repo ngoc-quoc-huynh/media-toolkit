@@ -13,6 +13,28 @@ import media.operations as operations
 import media.video_probe as video_probe
 
 
+class ToolDiscoveryTests(unittest.TestCase):
+    def test_packaged_build_uses_only_its_own_tools(self) -> None:
+        runtime = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with (
+            mock.patch.object(core, "RUNTIME", runtime),
+            mock.patch.object(core.shutil, "which", return_value="/other/ffmpeg"),
+        ):
+            with self.assertRaisesRegex(core.MediaError, "Repair or reinstall"):
+                core.require_tool("ffmpeg")
+            bundled = runtime / "tools" / ("ffmpeg.exe" if core.WINDOWS else "ffmpeg")
+            bundled.parent.mkdir()
+            bundled.touch()
+            self.assertEqual(core.require_tool("ffmpeg"), str(bundled))
+
+    def test_source_install_searches_path(self) -> None:
+        with (
+            mock.patch.object(core.shutil, "which", return_value=None),
+            self.assertRaisesRegex(core.MediaError, "add their directory to PATH"),
+        ):
+            core.require_tool("ffmpeg")
+
+
 class PlatformSafetyTests(unittest.TestCase):
     def test_invalid_probe_output_is_rejected(self) -> None:
         command = [sys.executable, "-c", "import sys; sys.stdout.buffer.write(bytes([255]))"]

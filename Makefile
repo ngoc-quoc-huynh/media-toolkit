@@ -1,19 +1,22 @@
 PYTHON ?= python3
 
-.PHONY: check coverage install style
+.PHONY: check coverage install macos style
 
 check: export PYTHONWARNINGS = error
 check:
-	ruff check src tests
-	ruff format --check src tests
+	ruff check src tests scripts
+	ruff format --check src tests scripts
 	mypy
 	@status=0; grep -rnE --include='test_*.py' --exclude=test_xiaomi.py \
 		'unittest\.skip|skipTest|SkipTest|from unittest import .*skip' tests || status=$$?; \
 	if [ $$status -eq 0 ]; then \
-		echo "Tests must not skip; use helpers.macos_only for macOS-only tools" >&2; exit 1; \
+		echo "Only the optional Xiaomi fixture test may skip" >&2; exit 1; \
 	elif [ $$status -gt 1 ]; then exit $$status; fi
 	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src $(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src $(PYTHON) -m media --help >/dev/null
+
+macos:
+	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src $(PYTHON) scripts/build_macos.py
 
 coverage:
 	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src coverage run --branch --source=src/media \
@@ -25,5 +28,5 @@ install:
 	uv tool install . --force
 
 style:
-	ruff check --fix src tests
-	ruff format src tests
+	ruff check --fix src tests scripts
+	ruff format src tests scripts

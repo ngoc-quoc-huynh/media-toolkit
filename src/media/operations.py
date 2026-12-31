@@ -35,6 +35,7 @@ from .core import (
     MEDIA_EXTENSIONS,
     VIDEO_EXTENSIONS,
     MediaError,
+    find_tool,
     is_link,
     is_link_stat,
     media_kind,
@@ -463,7 +464,6 @@ def copy_transform_without_ffmpeg(
         stage("Copying existing faststart video...")
         shutil.copyfile(source, temporary)
         return True
-    qt_faststart = shutil.which("qt-faststart")
     if (
         mode == "remux"
         and rotation is None
@@ -471,7 +471,7 @@ def copy_transform_without_ffmpeg(
         and layout.faststart is False
         and source.suffix.lower() == ".mp4"
         and output.suffix.lower() == ".mp4"
-        and qt_faststart is not None
+        and (qt_faststart := find_tool("qt-faststart")) is not None
     ):
         stage("Relocating faststart data...")
         run([qt_faststart, str(source), str(temporary)])

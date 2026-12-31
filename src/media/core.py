@@ -5,6 +5,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -16,6 +17,9 @@ MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 # Writes, frame scans, faststart copies, and encodes stay unbounded.
 TOOL_READ_TIMEOUT = 300.0
 WINDOWS = os.name == "nt"
+# The launcher of a packaged build sets this flag; the runtime folder holds Python and the tools.
+PACKAGED = getattr(sys, "_media_runtime", False)
+RUNTIME = Path(sys.executable).resolve().parent.parent if PACKAGED else None
 
 
 class MediaError(RuntimeError):
@@ -55,11 +59,24 @@ def run(
     return result
 
 
+def find_tool(name: str) -> str | None:
+    """Packaged builds use only their own tools; source installs search PATH."""
+    if RUNTIME is None:
+        return shutil.which(name)
+    tool = RUNTIME / "tools" / (f"{name}.exe" if WINDOWS else name)
+    return str(tool) if tool.is_file() else None
+
+
 def require_tool(name: str) -> str:
-    path = shutil.which(name)
-    if path is None:
-        raise MediaError(f"Required command is not installed or not in PATH: {name}")
-    return path
+    path = find_tool(name)
+    if path is not None:
+        return path
+    guidance = (
+        "Repair or reinstall Media Toolkit."
+        if RUNTIME is not None
+        else "Install the project tools and run through mise, or add their directory to PATH."
+    )
+    raise MediaError(f"Required tool not found: {name}. {guidance}")
 
 
 def is_link_stat(info: os.stat_result) -> bool:
