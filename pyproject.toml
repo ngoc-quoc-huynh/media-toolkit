@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "media"
 dynamic = ["version"]
-description = "Safe photo and video metadata preservation around FFmpeg"
+description = "Media Toolkit for inspecting, editing and converting photos and videos safely"
 readme = "README.md"
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]

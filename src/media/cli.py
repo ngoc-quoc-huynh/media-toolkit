@@ -66,7 +66,7 @@ def overrides_from_args(args: argparse.Namespace) -> Overrides:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="media",
-        description="Safely manage photo/video metadata and conversions.",
+        description="Media Toolkit — manage photo and video metadata and conversions.",
         epilog=OUTPUT_HELP,
     )
     commands = parser.add_subparsers(dest="command", required=True)

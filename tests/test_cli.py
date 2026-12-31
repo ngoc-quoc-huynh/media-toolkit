@@ -136,7 +136,7 @@ class ShortInterfaceTests(unittest.TestCase):
             self.assertRaisesRegex(SystemExit, "0"),
         ):
             MEDIA.main(["--version"])
-        self.assertEqual(stdout.getvalue(), f"media {media.__version__}\n")
+        self.assertEqual(stdout.getvalue(), f"Media Toolkit {media.__version__}\n")
 
     def test_package_declares_only_media_entrypoint(self) -> None:
         project = Path(__file__).resolve().parents[1]

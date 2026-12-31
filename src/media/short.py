@@ -7,7 +7,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import __version__
+from . import VERSION_LABEL
 from .console import BACKUP_HELP, OUTPUT_HELP
 from .metadata import IMAGE_ROTATIONS, Overrides
 from .operations import edit_directory, edit_file, inspect_file, metadata_copy
@@ -16,7 +16,7 @@ from .operations import edit_directory, edit_file, inspect_file, metadata_copy
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="media",
-        description="Inspect or edit media directly, using the former Zsh helper style.",
+        description="Media Toolkit — inspect a file or edit photo and video metadata.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""specialized commands:
   media inspect FILE [--all] [--validate]
@@ -33,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
         + OUTPUT_HELP
         + "\nMulti-file edits end with an updated-file count and elapsed time after publication.",
     )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--version", action="version", version=VERSION_LABEL)
     parser.add_argument("file", nargs="?")
     parser.add_argument("-g", "--gps")
     parser.add_argument(

@@ -1,3 +1,4 @@
-"""Safe photo and video archive command-line tools."""
+"""Media Toolkit for photo and video archives."""
 
-__version__ = "3.1.2"
+__version__ = "4.0.0"
+VERSION_LABEL = f"Media Toolkit {__version__}"
