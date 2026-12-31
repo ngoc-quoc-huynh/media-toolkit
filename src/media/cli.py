@@ -9,7 +9,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 from .console import BACKUP_HELP, OUTPUT_HELP, status
-from .core import MediaError, media_kind, require_file
+from .core import MediaError, is_link, media_kind, reject_reparse_parents, require_file
 from .metadata import Overrides
 from .mp4 import REMUX_ROTATIONS
 from .operations import (
@@ -237,7 +237,8 @@ def command_main(argv: Sequence[str]) -> int:
         source = Path(args.input).expanduser() if args.input is not None else Path.cwd()
         if args.input == "":
             raise MediaError("Source must name a video file.")
-        if source.is_symlink():
+        reject_reparse_parents(source)
+        if is_link(source):
             raise MediaError(f"Refusing a symbolic-link input: {source}")
         if source.is_dir():
             if args.output is not None:

@@ -245,7 +245,7 @@ def read_probe_lines(
                 command,
                 text=True,
                 encoding="utf-8",
-                errors="replace",
+                errors="strict",
                 stdout=subprocess.PIPE,
                 stderr=diagnostics,
             )
@@ -257,11 +257,13 @@ def read_probe_lines(
             for raw_line in process.stdout:
                 consume(raw_line)
             returncode = process.wait()
-        except BaseException:
+        except BaseException as error:
             process.stdout.close()
             if process.poll() is None:
                 process.kill()
             process.wait()
+            if isinstance(error, UnicodeError):
+                raise MediaError(f"Invalid UTF-8 output from {command[0]}") from error
             raise
         process.stdout.close()
         diagnostics.seek(0)

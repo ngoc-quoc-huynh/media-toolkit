@@ -3,6 +3,7 @@
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
@@ -14,6 +15,7 @@ MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS
 # Upper bound for metadata reads whose work does not grow with decoding or rewriting the file.
 # Writes, frame scans, faststart copies, and encodes stay unbounded.
 TOOL_READ_TIMEOUT = 300.0
+WINDOWS = os.name == "nt"
 
 
 class MediaError(RuntimeError):
@@ -33,6 +35,7 @@ def run(
             list(command),
             check=False,
             text=True,
+            encoding="utf-8",
             stdout=subprocess.PIPE if capture else None,
             stderr=subprocess.PIPE if capture else None,
             cwd=cwd,
@@ -41,7 +44,7 @@ def run(
     except subprocess.TimeoutExpired as error:
         # subprocess.run has already killed and reaped the child.
         raise MediaError(f"Timed out after {timeout:g}s: {shlex.join(command)}") from error
-    except OSError as error:
+    except (OSError, UnicodeError) as error:
         raise MediaError(f"Could not run {command[0]}: {error}") from error
     if check and result.returncode:
         detail = (result.stderr or result.stdout or "").strip()
@@ -59,6 +62,28 @@ def require_tool(name: str) -> str:
     return path
 
 
+def is_link_stat(info: os.stat_result) -> bool:
+    """Treat Windows junctions and other reparse points as links too."""
+    return stat.S_ISLNK(info.st_mode) or bool(
+        getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def is_link(path: Path) -> bool:
+    try:
+        return is_link_stat(path.lstat())
+    except FileNotFoundError:
+        return False
+
+
+def reject_reparse_parents(path: Path) -> None:
+    """Do not let Windows junctions redirect writes outside the requested directory."""
+    if WINDOWS:
+        for parent in path.absolute().parents:
+            if is_link(parent):
+                raise MediaError(f"Refusing a reparse-point directory: {parent}")
+
+
 def require_file(value: str | Path, label: str = "File") -> Path:
     path = Path(value).expanduser().resolve()
     if not path.is_file():
@@ -68,8 +93,9 @@ def require_file(value: str | Path, label: str = "File") -> Path:
 
 def require_writable_file(value: str | Path, label: str = "File") -> Path:
     value_path = Path(value).expanduser()
+    reject_reparse_parents(value_path)
     requested = value_path.parent.resolve() / value_path.name
-    if os.path.lexists(requested) and requested.is_symlink():
+    if is_link(requested):
         raise MediaError(f"Refusing a symbolic-link {label.lower()}: {requested}")
     if not requested.is_file():
         raise MediaError(f"{label} not found: {requested}")

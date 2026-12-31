@@ -35,7 +35,10 @@ from .core import (
     MEDIA_EXTENSIONS,
     VIDEO_EXTENSIONS,
     MediaError,
+    is_link,
+    is_link_stat,
     media_kind,
+    reject_reparse_parents,
     require_file,
     require_tool,
     require_writable_file,
@@ -95,6 +98,13 @@ from .video_probe import (
 WEBP_EXTENSION = ".webp"
 WEBP_MIME_TYPE = "image/webp"
 ERROR_LIST_SEPARATOR = "\n  - "
+PINNED_DIRECTORY_SUPPORTED = (
+    hasattr(os, "O_DIRECTORY")
+    and hasattr(os, "O_NOFOLLOW")
+    and all(function in os.supports_dir_fd for function in (os.open, os.stat, os.link, os.unlink))
+    and os.stat in os.supports_follow_symlinks
+    and os.link in os.supports_follow_symlinks
+)
 IMAGE_FORMATS = {
     ("JPEG", "image/jpeg"): (".jpg", ".jpeg"),
     ("PNG", "image/png"): (".png",),
@@ -139,9 +149,10 @@ class PreparedRename:
 
 def validate_output_path(source: Path, value: str | Path, force: bool) -> OutputTarget:
     requested = Path(value).expanduser()
+    reject_reparse_parents(requested)
     output = requested.parent.resolve() / requested.name
     exists = os.path.lexists(output)
-    if exists and output.is_symlink():
+    if is_link(output):
         raise MediaError(f"Refusing a symbolic-link output: {output}")
     if output == source or (output.exists() and os.path.samefile(source, output)):
         raise MediaError("Source and output must be different files.")
@@ -177,7 +188,7 @@ def publish(temporary: Path, target: OutputTarget) -> None:
             ) from error
         temporary.unlink()
         return
-    if output.is_symlink() or not output.is_file() or file_identity(output) != target.identity:
+    if is_link(output) or not output.is_file() or file_identity(output) != target.identity:
         raise MediaError(f"Output changed before publication: {output}")
     os.replace(temporary, output)
 
@@ -399,7 +410,9 @@ def validate_transform_request(
     force: bool,
     rotation: int | None,
 ) -> tuple[Path, OutputTarget]:
-    if Path(source_value).expanduser().is_symlink():
+    requested_source = Path(source_value).expanduser()
+    reject_reparse_parents(requested_source)
+    if is_link(requested_source):
         raise MediaError(f"Refusing a symbolic-link source: {source_value}")
     source = require_file(source_value, "Source")
     source_kind = media_kind(source)
@@ -615,7 +628,7 @@ def prepare_transform(
                 "HEVC output is not smaller; refusing to publish. "
                 + size_summary(source_size, output_size)
             )
-        if source.is_symlink() or file_identity(source) != source_identity:
+        if is_link(source) or file_identity(source) != source_identity:
             raise MediaError(f"Source changed during preparation: {source}")
         return PreparedTransform(
             source, source_identity, target, temporary, source_size, output_size
@@ -672,22 +685,17 @@ def publish_transforms(prepared: Sequence[PreparedTransform]) -> None:
     backups: list[tuple[Path, Path]] = []
     try:
         for item in prepared:
-            if item.source.is_symlink() or file_identity(item.source) != item.source_identity:
+            if is_link(item.source) or file_identity(item.source) != item.source_identity:
                 raise MediaError(f"Source changed before publication: {item.source}")
             target = item.target
             if target.identity is not None:
-                if target.path.is_symlink() or file_identity(target.path) != target.identity:
+                if is_link(target.path) or file_identity(target.path) != target.identity:
                     raise MediaError(f"Output changed before publication: {target.path}")
                 backup = temporary_output(target.path)
                 backups.append((target.path, backup))
                 backup.unlink()
                 os.link(target.path, backup, follow_symlinks=False)
-                if (
-                    target.path.is_symlink()
-                    or file_identity(target.path) != target.identity
-                    or backup.is_symlink()
-                    or file_identity(backup) != target.identity
-                ):
+                if is_link(backup) or file_identity(backup) != target.identity:
                     raise MediaError(f"Output changed while backing up: {target.path}")
             identity = file_identity(item.temporary)
             attempted.append((item, identity, False))
@@ -704,10 +712,10 @@ def publish_transforms(prepared: Sequence[PreparedTransform]) -> None:
                         raise MediaError(f"Output disappeared during rollback: {output}")
                     continue
                 current = file_identity(output)
-                if output.is_symlink() or current != identity:
+                if is_link(output) or current != identity:
                     if not published and item.target.identity is None:
                         continue
-                    if not output.is_symlink() and current == item.target.identity:
+                    if not is_link(output) and current == item.target.identity:
                         continue
                     raise MediaError(f"Output changed during rollback: {output}")
                 if output in backup_paths:
@@ -754,7 +762,7 @@ def real_directory(directory: Path, purpose: str) -> Iterator[Path]:
         except FileExistsError:
             pass
         identity = directory.lstat()
-        if stat.S_ISLNK(identity.st_mode):
+        if is_link_stat(identity):
             raise MediaError(f"Refusing a symbolic-link {purpose} directory: {directory}")
         if not stat.S_ISDIR(identity.st_mode):
             raise MediaError(f"{purpose.capitalize()} is not a directory: {directory}")
@@ -784,7 +792,8 @@ def transform_directory(
     rotation: int | None = None,
 ) -> None:
     requested = Path(directory_value).expanduser()
-    if requested.is_symlink():
+    reject_reparse_parents(requested)
+    if is_link(requested):
         raise MediaError(f"Refusing a symbolic-link directory: {requested}")
     directory = requested.resolve()
     if not directory.is_dir():
@@ -794,7 +803,7 @@ def transform_directory(
     files = sorted(
         path
         for path in directory.iterdir()
-        if not path.is_symlink()
+        if not is_link(path)
         and path.is_file()
         and path.suffix.lower() in VIDEO_EXTENSIONS
         and not path.stem.lower().endswith(("_hevc", "_remux"))
@@ -919,7 +928,7 @@ def metadata_copy(
             )
         verify_files(source, temporary, mode="copy")
         with keep_originals({target: target_identity}) if backup else nullcontext():
-            if target.is_symlink() or file_identity(target) != target_identity:
+            if is_link(target) or file_identity(target) != target_identity:
                 raise MediaError(f"Target changed before publication: {target}")
             os.replace(temporary, target)
         status(f"Metadata copied to: {target}", "success")
@@ -929,8 +938,10 @@ def metadata_copy(
 
 
 def file_identity(path: Path) -> tuple[int, int, int, int]:
-    stat = path.stat(follow_symlinks=False)
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+    info = path.stat(follow_symlinks=False)
+    if is_link_stat(info) or not stat.S_ISREG(info.st_mode) or not info.st_ino:
+        raise MediaError(f"Cannot establish a regular-file identity: {path}")
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
 def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
@@ -1045,14 +1056,16 @@ def remove_backups(backups: Sequence[Path]) -> None:
 
 
 # os.link errors from filesystems without hard links (for example FAT and exFAT).
-NO_HARD_LINKS = frozenset({errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP})
+NO_HARD_LINKS = frozenset(
+    {errno.EPERM, getattr(errno, "ENOTSUP", errno.EPERM), getattr(errno, "EOPNOTSUPP", errno.EPERM)}
+)
 
 
 def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
     backups: list[EditBackup] = []
     try:
         for item in prepared:
-            if item.path.is_symlink() or file_identity(item.path) != item.identity:
+            if is_link(item.path) or file_identity(item.path) != item.identity:
                 raise MediaError(f"File changed before publication: {item.path}")
             published = file_identity(item.temporary)
             backup = temporary_output(item.path)
@@ -1061,7 +1074,7 @@ def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
             backups.append(EditBackup(item.path, backup, inode(backup), published))
             os.replace(item.path, backup)
             # A file swapped in after the check is now the backup; rollback restores it.
-            if backup.is_symlink() or file_identity(backup) != item.identity:
+            if is_link(backup) or file_identity(backup) != item.identity:
                 raise MediaError(f"File changed before publication: {item.path}")
             try:
                 # Exclusive: never overwrite a file created at the path since the move.
@@ -1113,7 +1126,8 @@ def keep_originals(originals: Mapping[Path, tuple[int, int, int, int]]) -> Itera
                     os.link(path, backup, follow_symlinks=False)
                 except FileExistsError as error:
                     new.pop()
-                    if not stat.S_ISREG(backup.lstat().st_mode):
+                    info = backup.lstat()
+                    if is_link_stat(info) or not stat.S_ISREG(info.st_mode):
                         raise MediaError(f"Backup is not a regular file: {backup}") from error
                     earlier.append(backup)
                     continue
@@ -1162,7 +1176,11 @@ def edit_file(path_value: str | Path, overrides: Overrides, *, backup: bool = Tr
 def edit_directory(
     directory_value: str | Path, overrides: Overrides, *, backup: bool = True
 ) -> None:
-    directory = Path(directory_value).expanduser().resolve()
+    requested = Path(directory_value).expanduser()
+    reject_reparse_parents(requested)
+    if is_link(requested):
+        raise MediaError(f"Refusing a symbolic-link target: {requested}")
+    directory = requested.resolve()
     if not directory.is_dir():
         raise MediaError(f"Directory not found: {directory}")
     validate_overrides(overrides)
@@ -1171,7 +1189,7 @@ def edit_directory(
     files = sorted(
         path
         for path in directory.iterdir()
-        if not path.is_symlink() and path.is_file() and path.suffix.lower() in MEDIA_EXTENSIONS
+        if not is_link(path) and path.is_file() and path.suffix.lower() in MEDIA_EXTENSIONS
     )
     if not files:
         raise MediaError(f"No supported media files found in: {directory}")
@@ -1314,7 +1332,8 @@ def show_gps(path_value: str | Path) -> None:
 
 def validation_files(path_value: str | Path) -> list[Path]:
     requested = Path(path_value).expanduser()
-    if requested.is_symlink():
+    reject_reparse_parents(requested)
+    if is_link(requested):
         raise MediaError(f"Refusing a symbolic-link target: {requested}")
     path = requested.resolve()
     if path.is_file():
@@ -1325,7 +1344,7 @@ def validation_files(path_value: str | Path) -> list[Path]:
     return sorted(
         candidate
         for candidate in path.iterdir()
-        if not candidate.is_symlink()
+        if not is_link(candidate)
         and candidate.is_file()
         and candidate.suffix.lower() in MEDIA_EXTENSIONS
     )
@@ -1427,10 +1446,15 @@ def validate_archive(path_value: str | Path = ".", *, move_failed: bool = True) 
 def move_failed_files(
     files: Sequence[Path], identities: dict[Path, tuple[int, int, int, int]]
 ) -> None:
+    if sys.platform == "win32" or not PINNED_DIRECTORY_SUPPORTED:
+        raise MediaError(
+            "Moving failed files requires no-follow directory descriptors. "
+            "Use --no-move-failed on this platform."
+        )
     destination = files[0].parent / "failed"
     moves = [PreparedRename(path, destination / path.name, identities[path]) for path in files]
     try:
-        if destination.is_symlink():
+        if is_link(destination):
             raise MediaError(f"Refusing a symbolic-link failed directory: {destination}")
         if os.path.lexists(destination) and not destination.is_dir():
             raise MediaError(f"Failed destination is not a directory: {destination}")
@@ -1483,7 +1507,7 @@ def require_rename_identity(
         follow_symlinks=False,
     )
     actual = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
-    if not stat.S_ISREG(info.st_mode) or actual != identity:
+    if is_link_stat(info) or not stat.S_ISREG(info.st_mode) or actual != identity:
         raise MediaError(f"File changed during {operation}: {path}")
 
 
@@ -1597,7 +1621,8 @@ def publish_extension_fixes(fixes: Sequence[PreparedRename]) -> None:
 
 def fix_extensions(path_value: str | Path = ".", *, dry_run: bool = False) -> None:
     requested = Path(path_value).expanduser()
-    if requested.is_symlink():
+    reject_reparse_parents(requested)
+    if is_link(requested):
         raise MediaError(f"Refusing a symbolic-link target: {requested}")
     files = [
         path for path in validation_files(requested) if path.suffix.lower() in IMAGE_EXTENSIONS
