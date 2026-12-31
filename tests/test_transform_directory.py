@@ -146,12 +146,12 @@ class DirectoryTransformTests(unittest.TestCase):
             self.assertEqual(cli.main(["hevc", str(self.root)]), 0)
         self.assertEqual(list((self.root / "hevc").iterdir()), [])
         self.assertIn("0 created | 2 skipped | 0 failed", self.stdout.getvalue())
-        self.assertNotIn("Publishing:", self.stderr.getvalue())
+        self.assertNotIn("Saving:", self.stderr.getvalue())
 
     def test_hevc_batch_verification_failure_skips_only_failed_output(self) -> None:
         def prepare(source, target, **kwargs):
             if source == self.sources[1]:
-                raise MediaError("Input already uses HEVC; verification failed")
+                raise MediaError("The video is already HEVC; verification failed")
             return self.prepare(source, target, **kwargs)
 
         with mock.patch.object(operations, "prepare_transform", side_effect=prepare):
@@ -265,7 +265,7 @@ class DirectoryTransformTests(unittest.TestCase):
     def test_empty_selection_is_an_error(self) -> None:
         for source in self.sources:
             source.unlink()
-        with self.assertRaisesRegex(MediaError, "No supported"):
+        with self.assertRaisesRegex(MediaError, "No videos to convert"):
             self.run_directory()
         self.assertFalse((self.root / "remux").exists())
 
@@ -282,7 +282,7 @@ class DirectoryTransformTests(unittest.TestCase):
         self.assertEqual(list((self.root / "remux").iterdir()), [])
         self.assertIn("0 created | 2 skipped | 0 failed", self.stdout.getvalue())
         self.assertIn("already faststart", self.stderr.getvalue())
-        self.assertNotIn("Publishing:", self.stderr.getvalue())
+        self.assertNotIn("Saving:", self.stderr.getvalue())
         for source in self.sources:
             self.assertEqual(source.read_bytes(), content)
 
@@ -342,7 +342,7 @@ class DirectoryTransformTests(unittest.TestCase):
                             mock.patch.object(
                                 operations, "prepare_transform", side_effect=self.prepare
                             ),
-                            self.assertRaisesRegex(MediaError, "directory|symbolic-link"),
+                            self.assertRaisesRegex(MediaError, "not a folder|symbolic-link"),
                         ):
                             operations.transform_directory(
                                 self.root, mode=mode, overrides=Overrides(), force=True

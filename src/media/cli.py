@@ -228,7 +228,7 @@ def command_main(argv: Sequence[str]) -> int:
             raise MediaError(f"Refusing a symbolic-link input: {source}")
         if source.is_dir():
             if args.output is not None:
-                raise MediaError("OUTPUT is only supported with a file input.")
+                raise MediaError("OUTPUT only works with a single video, not with a folder.")
             transform_directory(
                 source,
                 mode=args.command,
@@ -245,7 +245,7 @@ def command_main(argv: Sequence[str]) -> int:
         if args.output is None:
             source = require_file(source, "Source")
             if media_kind(source) != "video":
-                raise MediaError("FFmpeg transformations support videos only.")
+                raise MediaError(f"Only videos can be converted: {source}")
         output_context = (
             default_transform_directory(source.parent, args.command)
             if args.output is None

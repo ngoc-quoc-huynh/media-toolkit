@@ -223,7 +223,7 @@ class VideoIntegrationTests(unittest.TestCase):
                         ["hevc" if mode == "hevc" else "h264", "aac"],
                     )
                     self.assertIn(
-                        "Dropping data tracks FFmpeg cannot copy: #2 tmcd", stderr.getvalue()
+                        "Left out data tracks that cannot be copied: #2 tmcd", stderr.getvalue()
                     )
                     self.assertEqual(MP4.track_header_values(target), source_headers)
                     target_udta = MP4.direct_boxes(MP4.mp4_layout(target), "udta")[0]
@@ -733,7 +733,7 @@ class VideoIntegrationTests(unittest.TestCase):
                 contextlib.redirect_stderr(errors),
             ):
                 with self.assertRaisesRegex(
-                    MediaError, "HEVC output is not smaller; refusing to publish"
+                    MediaError, "HEVC video would not be smaller, so it was not saved"
                 ):
                     OPERATIONS.transform(
                         source,
@@ -747,7 +747,7 @@ class VideoIntegrationTests(unittest.TestCase):
                 )
             write_metadata.assert_not_called()
             self.assertEqual(len(encodings), 2)
-            self.assertRegex(errors.getvalue(), r"Failed: .*HEVC output is not smaller")
+            self.assertRegex(errors.getvalue(), r"Failed: .*HEVC video would not be smaller")
             self.assertEqual(source.read_bytes(), original)
             self.assertEqual(
                 [path for path in source.parent.rglob("*") if path.is_file()], [source]

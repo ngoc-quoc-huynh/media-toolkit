@@ -145,7 +145,7 @@ class TransformTests(unittest.TestCase):
                 mock.patch.object(operations, "verify_files"),
                 contextlib.redirect_stdout(io.StringIO()) as stdout,
                 self.assertRaisesRegex(
-                    CORE.MediaError, "HEVC output is not smaller; refusing to publish"
+                    CORE.MediaError, "HEVC video would not be smaller, so it was not saved"
                 ),
             ):
                 operations.transform(
@@ -191,7 +191,7 @@ class PathSafetyTests(unittest.TestCase):
         folder.mkdir()
         with self.assertRaisesRegex(CORE.MediaError, "Output is not a regular file"):
             operations.validate_output_path(self.source.resolve(), folder, True)
-        with self.assertRaisesRegex(CORE.MediaError, "Output directory does not exist"):
+        with self.assertRaisesRegex(CORE.MediaError, "Output folder does not exist"):
             operations.validate_output_path(
                 self.source.resolve(), self.directory / "missing" / "o.mp4", False
             )
@@ -227,7 +227,7 @@ class PathSafetyTests(unittest.TestCase):
     def test_ffmpeg_transform_rejects_images(self) -> None:
         image = self.directory / "source.jpg"
         image.write_bytes(b"image")
-        with self.assertRaisesRegex(CORE.MediaError, "videos only"):
+        with self.assertRaisesRegex(CORE.MediaError, "Only videos can be converted"):
             operations.transform(
                 image,
                 self.directory / "output.jpg",

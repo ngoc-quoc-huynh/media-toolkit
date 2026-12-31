@@ -210,8 +210,8 @@ def progressive_hevc_stream(
         return stream
     if field_order not in (None, "unknown") or frames is None:
         raise MediaError(
-            "The HEVC preset refuses interlaced or unknown field order: "
-            f"{field_order or 'unknown'}."
+            "Cannot convert to HEVC: the video is interlaced or its field order is unknown "
+            f"({field_order or 'unknown'})."
         )
     if not frames:
         raise MediaError("Could not verify progressive field order: no decoded video frames.")

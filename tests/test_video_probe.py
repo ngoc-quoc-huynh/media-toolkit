@@ -86,7 +86,7 @@ class VideoProbeTests(unittest.TestCase):
                 {"streams": [{"codec_type": "video", "pix_fmt": "yuv420p", "nb_frames": "2"}]},
                 source=Path("source.mp4"),
             )
-        self.assertIn("Checking decoded video field order", output.getvalue())
+        self.assertIn("Checking for interlacing", output.getvalue())
         self.assertIn("50.0%", output.getvalue())
         self.assertIn("frame 1/2", output.getvalue())
         self.assertIn("eta 00:00:01", output.getvalue())

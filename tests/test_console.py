@@ -348,8 +348,8 @@ class BatchOutputTests(unittest.TestCase):
             operations.edit_directory(self.directory, self.overrides, backup=False)
         self.assertIn("[1/2] a.jpg", output.getvalue())
         self.assertIn("[2/2] b.jpg", output.getvalue())
-        self.assertEqual(output.getvalue().count("Verifying metadata..."), 2)
-        self.assertIn("Publishing: 2 verified media files", output.getvalue())
+        self.assertEqual(output.getvalue().count("Checking the edit..."), 2)
+        self.assertIn("Saving: 2 checked files", output.getvalue())
 
     def test_files_that_already_match_are_reported_and_left_alone(self) -> None:
         self.paths[0].write_bytes(b"edited")

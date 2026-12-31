@@ -265,7 +265,7 @@ class TransformBatchFaultTests(BatchFaultCase):
         [backup] = backups
         self.assertEqual(
             str(raised.exception),
-            "Transform publication failed: Could not publish new output; hard-link support is "
+            "Transform publication failed: Could not save the new file; hard-link support is "
             f"required: {last.target.path}: link failed\n"
             "Rollback also failed; retained backups:\n  - restore failed\n"
             f"Backups: {backup}",
@@ -289,7 +289,7 @@ class TransformBatchFaultTests(BatchFaultCase):
         [backup] = backups
         self.assertEqual(
             str(raised.exception),
-            "Transform publication failed: Could not publish new output; hard-link support is "
+            "Transform publication failed: Could not save the new file; hard-link support is "
             f"required: {last.target.path}: link failed\n"
             f"Rollback also failed; retained backups:\n  - {forced.target.path}: rollback "
             f"interrupted\nBackups: {backup}",
@@ -320,7 +320,7 @@ class TransformBatchFaultTests(BatchFaultCase):
         # The forced output was restored before the interrupt, so it and its backup are not listed.
         self.assertEqual(
             str(raised.exception),
-            "Transform publication failed: Could not publish new output; hard-link support is "
+            "Transform publication failed: Could not save the new file; hard-link support is "
             f"required: {last.target.path}: link failed\n"
             "Rollback also failed; retained backups:\n  - unlink failed",
         )

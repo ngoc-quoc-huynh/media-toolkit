@@ -228,7 +228,7 @@ class BackupSafetyTests(BackupTestCase):
         with tempfile.TemporaryDirectory() as outside:
             for name, create, message in (
                 ("linked folder", lambda: self.backup.symlink_to(outside), "symbolic-link backup"),
-                ("file", lambda: self.backup.write_bytes(b"data"), "not a directory"),
+                ("file", lambda: self.backup.write_bytes(b"data"), "not a folder"),
             ):
                 with self.subTest(name=name):
                     create()

@@ -171,7 +171,7 @@ def validate_output_path(source: Path, value: str | Path, force: bool) -> Output
     if exists and not force:
         raise MediaError(f"Output already exists; use --force to replace it: {output}")
     if not output.parent.is_dir():
-        raise MediaError(f"Output directory does not exist: {output.parent}")
+        raise MediaError(f"Output folder does not exist: {output.parent}")
     return OutputTarget(output, file_identity(output) if exists else None)
 
 
@@ -194,7 +194,7 @@ def publish(temporary: Path, target: OutputTarget) -> None:
             ) from error
         except OSError as error:
             raise MediaError(
-                f"Could not publish new output; hard-link support is required: {output}: {error}"
+                f"Could not save the new file; hard-link support is required: {output}: {error}"
             ) from error
         temporary.unlink()
         return
@@ -392,7 +392,7 @@ def validate_transform_request(
     source = require_file(source_value, "Source")
     source_kind = media_kind(source)
     if source_kind != "video":
-        raise MediaError("FFmpeg transformations support videos only.")
+        raise MediaError(f"Only videos can be converted: {source}")
     target = validate_output_path(source, output_value, force)
     if media_kind(target.path) != source_kind:
         raise MediaError("Input and output must both be images or both be videos.")
@@ -447,7 +447,7 @@ def copy_transform_without_ffmpeg(
         and output.suffix.lower() == ".mp4"
         and (qt_faststart := find_tool("qt-faststart")) is not None
     ):
-        stage("Relocating faststart data...")
+        stage("Moving the video index to the front...")
         run([qt_faststart, str(source), str(temporary)])
         probe(temporary)
         return True
@@ -476,7 +476,7 @@ def ffmpeg_transform(
         tracks = ", ".join(
             f"#{item['index']} {item.get('codec_tag_string', 'unknown')}" for item in dropped
         )
-        status(f"Dropping data tracks FFmpeg cannot copy: {tracks}", "warning", stderr=True)
+        status(f"Left out data tracks that cannot be copied: {tracks}", "warning", stderr=True)
     dropped_indexes = tuple(int(item["index"]) for item in dropped)
     if mode == "remux":
         arguments = remux_arguments(source, temporary, rotation, dropped_indexes)
@@ -511,12 +511,12 @@ def ffmpeg_transform(
         encoded = sum(box.size for box in mp4_layout(temporary).top_level if box.kind != "moov")
         if encoded >= source_size:
             raise MediaError(
-                "HEVC output is not smaller; refusing to publish. "
-                f"Encoding reached the source size of {format_size(source_size)}."
+                "The HEVC video would not be smaller, so it was not saved. "
+                f"Encoding reached the original size of {format_size(source_size)}."
             )
     restore_audio_edit_lists(source, temporary)
     restore_track_headers(source, temporary, track_number_map(source_probe, probe(temporary)))
-    stage("Preserving metadata...")
+    stage("Copying details...")
     copy_metadata_with_exiftool(source, temporary)
     baseline = restore_camera_atoms(source, temporary) if camera_atoms else None
     apply_overrides(temporary, overrides)
@@ -599,7 +599,7 @@ def prepare_transform(
         source_size, output_size = source.stat().st_size, temporary.stat().st_size
         if mode == "hevc" and output_size >= source_size:
             raise MediaError(
-                "HEVC output is not smaller; refusing to publish. "
+                "The HEVC video would not be smaller, so it was not saved. "
                 + size_summary(source_size, output_size)
             )
         if is_link(source) or file_identity(source) != source_identity:
@@ -739,9 +739,10 @@ def real_directory(directory: Path, purpose: str) -> Iterator[Path]:
         if is_link_stat(identity):
             raise MediaError(f"Refusing a symbolic-link {purpose} directory: {directory}")
         if not stat.S_ISDIR(identity.st_mode):
-            raise MediaError(f"{purpose.capitalize()} is not a directory: {directory}")
+            raise MediaError(f"{purpose.capitalize()} is not a folder: {directory}")
     except OSError as error:
-        raise MediaError(f"Could not prepare {purpose} directory: {directory}: {error}") from error
+        reason = error.strerror or error
+        raise MediaError(f"Could not use the {purpose} folder: {directory}: {reason}") from error
     try:
         yield directory
     except BaseException:
@@ -771,7 +772,7 @@ def transform_directory(
         raise MediaError(f"Refusing a symbolic-link directory: {requested}")
     directory = requested.resolve()
     if not directory.is_dir():
-        raise MediaError(f"Directory not found: {directory}")
+        raise MediaError(f"Folder not found: {directory}")
     if mode == "hevc" and max_long_edge is not None and max_long_edge < 2:
         raise MediaError("--maxlongedge must be at least 2 pixels.")
     files = sorted(
@@ -783,7 +784,7 @@ def transform_directory(
         and not path.stem.lower().endswith(("_hevc", "_remux"))
     )
     if not files:
-        raise MediaError(f"No supported original video files found in: {directory}")
+        raise MediaError(f"No videos to convert in: {directory}")
     with default_transform_directory(directory, mode) as output_directory:
         requests = [
             validate_transform_request(
@@ -859,8 +860,8 @@ def transform_directory(
                 prepared.append(item)
             created = len(prepared)
             if prepared:
-                noun = "file" if created == 1 else "files"
-                stage(f"Publishing: {created} verified video {noun}")
+                noun = "video" if created == 1 else "videos"
+                stage(f"Saving: {created} checked {noun}")
                 publish_transforms(prepared)
         finally:
             for item in prepared:
@@ -908,7 +909,7 @@ def metadata_copy(
             if is_link(target) or file_identity(target) != target_identity:
                 raise MediaError(f"Target changed before publication: {target}")
             os.replace(temporary, target)
-        status(f"Metadata copied to: {target}", "success")
+        status(f"Details copied to: {target}", "success")
     finally:
         if temporary.exists():
             temporary.unlink()
@@ -965,7 +966,7 @@ def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit |
         if not changed:
             temporary.unlink()
             return None
-        stage("Verifying metadata...")
+        stage("Checking the edit...")
         errors = compare_metadata(path, temporary, overrides, mode="edit")
         if errors:
             raise MediaError(
@@ -1098,7 +1099,7 @@ def publish_edits(prepared: Sequence[PreparedEdit]) -> None:
                 if error.errno not in NO_HARD_LINKS:
                     raise
                 raise MediaError(
-                    f"Could not publish edit; hard-link support is required: {item.path}: {error}"
+                    f"Could not save the edit; hard-link support is required: {item.path}: {error}"
                 ) from error
             item.temporary.unlink()
     except BaseException as error:
@@ -1199,7 +1200,7 @@ def edit_directory(
         raise MediaError(f"Refusing a symbolic-link target: {requested}")
     directory = requested.resolve()
     if not directory.is_dir():
-        raise MediaError(f"Directory not found: {directory}")
+        raise MediaError(f"Folder not found: {directory}")
     validate_overrides(overrides)
     if not overrides.requested:
         raise MediaError("Directory editing requires at least one metadata change.")
@@ -1225,7 +1226,7 @@ def edit_directory(
                 prepared.append(item)
         if prepared:
             noun = "file" if len(prepared) == 1 else "files"
-            stage(f"Publishing: {len(prepared)} verified media {noun}")
+            stage(f"Saving: {len(prepared)} checked {noun}")
             originals = {item.path: item.identity for item in prepared}
             with keep_originals(originals) if backup else nullcontext():
                 publish_edits(prepared)
@@ -1450,7 +1451,7 @@ def validation_files(path_value: str | Path) -> list[Path]:
         media_kind(path)
         return [path]
     if not path.is_dir():
-        raise MediaError(f"File or directory not found: {path}")
+        raise MediaError(f"File or folder not found: {path}")
     return sorted(
         candidate
         for candidate in path.iterdir()
@@ -1567,7 +1568,7 @@ def move_failed_files(
         if is_link(destination):
             raise MediaError(f"Refusing a symbolic-link failed directory: {destination}")
         if os.path.lexists(destination) and not destination.is_dir():
-            raise MediaError(f"Failed destination is not a directory: {destination}")
+            raise MediaError(f"Failed destination is not a folder: {destination}")
         for item in moves:
             require_rename_identity(item.source, item.identity, "failed-file move")
             if os.path.lexists(item.output):

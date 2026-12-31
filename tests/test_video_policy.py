@@ -23,7 +23,7 @@ class HevcPolicyTests(unittest.TestCase):
             VIDEO.assert_hevc_supported(data)
 
     def test_hevc_rejects_alpha_and_multiple_video_streams(self) -> None:
-        with self.assertRaisesRegex(CORE.MediaError, "alpha"):
+        with self.assertRaisesRegex(CORE.MediaError, "transparency"):
             VIDEO.assert_hevc_supported(
                 {
                     "streams": [
@@ -35,7 +35,7 @@ class HevcPolicyTests(unittest.TestCase):
                     ],
                 }
             )
-        with self.assertRaisesRegex(CORE.MediaError, "exactly one"):
+        with self.assertRaisesRegex(CORE.MediaError, "more than one video track"):
             VIDEO.assert_hevc_supported(
                 {
                     "streams": [
@@ -58,13 +58,13 @@ class HevcPolicyTests(unittest.TestCase):
                 }
             ],
         }
-        with self.assertRaisesRegex(CORE.MediaError, "already uses HEVC"):
+        with self.assertRaisesRegex(CORE.MediaError, "already HEVC"):
             VIDEO.assert_hevc_supported(hevc_data)
         VIDEO.assert_hevc_supported(hevc_data, max_long_edge=1920)
         for pixel_format in ("yuv422p10le", "yuv444p", "yuv420p12le"):
             with (
                 self.subTest(pixel_format=pixel_format),
-                self.assertRaisesRegex(CORE.MediaError, "could discard chroma or bit-depth"),
+                self.assertRaisesRegex(CORE.MediaError, "could lose color detail"),
             ):
                 VIDEO.assert_hevc_supported(
                     {
@@ -95,7 +95,7 @@ class HevcPolicyTests(unittest.TestCase):
                 for max_long_edge in (None, 3840):
                     with (
                         self.subTest(max_long_edge=max_long_edge),
-                        self.assertRaisesRegex(CORE.MediaError, "already uses HEVC"),
+                        self.assertRaisesRegex(CORE.MediaError, "already HEVC"),
                     ):
                         VIDEO.assert_hevc_supported(data, max_long_edge=max_long_edge)
                 with self.assertRaisesRegex(CORE.MediaError, "field order"):
@@ -139,7 +139,7 @@ class HevcPolicyTests(unittest.TestCase):
                         )
                     decode.assert_called_once_with(
                         Path("source.mp4"),
-                        label="Checking decoded video field order",
+                        label="Checking for interlacing",
                         total_frames=2,
                         duration_seconds=None,
                     )
@@ -179,7 +179,7 @@ class HevcPolicyTests(unittest.TestCase):
                         {"streams": [{**stream, "field_order": field_order}]},
                         source=Path("source.mp4"),
                     )
-            with self.assertRaisesRegex(CORE.MediaError, "already uses HEVC"):
+            with self.assertRaisesRegex(CORE.MediaError, "already HEVC"):
                 VIDEO.assert_hevc_supported(
                     {"streams": [{**stream, "codec_name": "hevc", "field_order": "unknown"}]},
                     source=Path("source.mp4"),
@@ -351,7 +351,7 @@ class HevcPolicyTests(unittest.TestCase):
                 "output.mp4",
             ],
         )
-        with self.assertRaisesRegex(CORE.MediaError, "cannot preserve color_space"):
+        with self.assertRaisesRegex(CORE.MediaError, "color setting color_space=.* cannot be kept"):
             VIDEO_ARGS.hevc_color_filter({"color_space": "unsafe=value"})
         self.assertEqual(
             VIDEO_ARGS.hevc_color_filter({}),

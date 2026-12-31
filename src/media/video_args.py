@@ -249,7 +249,9 @@ def hevc_color_filter(source_stream: dict[str, Any]) -> str | None:
     for field in COLOR_FIELDS:
         value = str(source_stream.get(field, "unknown"))
         if value not in HEVC_COLOR_VALUES[field]:
-            raise MediaError(f"The HEVC preset cannot preserve {field}={value}.")
+            raise MediaError(
+                f"Cannot convert to HEVC: the color setting {field}={value} cannot be kept."
+            )
         values.append(f"{option_names[field]}={value}")
     return "setparams=" + ":".join(values) if values else None
 

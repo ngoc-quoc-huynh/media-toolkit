@@ -247,10 +247,10 @@ def _compare_video_probe_metadata(
     remux_packet_proof: Sequence[PacketDigest | None] | None = None
     if mode == "hevc":
         source_probe, source_frames = hevc_frame_probe(
-            source, source_probe, label="Scanning source video frames"
+            source, source_probe, label="Checking original frames"
         )
         target_probe, target_frames = hevc_frame_probe(
-            target, target_probe, label="Scanning output video frames"
+            target, target_probe, label="Checking new frames"
         )
         timing_errors, allowed_hevc_duration_delta, hevc_duration_proof = (
             _compare_hevc_timing_metadata(
@@ -490,7 +490,7 @@ def verify_files(
     expected_dimensions = _resolve_expected_dimensions(
         source_path, resolved_mode, expected_dimensions, max_long_edge, probes
     )
-    stage("Verifying metadata and media preservation...")
+    stage("Comparing the result with the original...")
     errors = compare_metadata(
         source_path,
         target_path,
@@ -512,15 +512,15 @@ def assert_hevc_supported(
 ) -> None:
     streams = video_streams(data)
     if not streams:
-        raise MediaError("HEVC conversion requires a video stream.")
+        raise MediaError("Cannot convert to HEVC: the file has no video track.")
     if len(streams) != 1:
-        raise MediaError("The HEVC preset requires exactly one video stream.")
+        raise MediaError("Cannot convert to HEVC: the file has more than one video track.")
     stream = streams[0]
     validated_stream_rotation(stream)
     if stream.get("codec_name") == "hevc" and not hevc_downscale_requested(stream, max_long_edge):
         raise AlreadyHevcError(
-            "Input already uses HEVC; use `-r 1080p` only to downscale a larger "
-            "video, or use `media remux INPUT OUTPUT`."
+            "The video is already HEVC. Use -r 1080p to scale down a larger one, "
+            "or media remux to keep the quality."
         )
     side_types = {
         str(item.get("side_data_type", "")).lower() for item in stream.get("side_data_list", [])
@@ -528,21 +528,21 @@ def assert_hevc_supported(
     if stream.get("color_transfer") in {"arib-std-b67", "smpte2084"} or any(
         "dovi" in item or "mastering display" in item for item in side_types
     ):
-        raise MediaError("The HEVC preset refuses HDR/Dolby Vision.")
+        raise MediaError("Cannot convert to HEVC: HDR and Dolby Vision are not supported.")
     pixel_format = str(stream.get("pix_fmt", ""))
     alpha_prefixes = ("abgr", "argb", "ayuv", "bgra", "gbrap", "rgba", "ya", "yuva")
     if pixel_format.startswith(alpha_prefixes) or pixel_format == "pal8":
-        raise MediaError("The HEVC preset does not support alpha video.")
+        raise MediaError("Cannot convert to HEVC: transparency is not supported.")
     if pixel_format not in HEVC_SOURCE_PIXEL_FORMATS:
         raise MediaError(
-            f"The HEVC preset refuses source pixel format {pixel_format or 'unknown'}; "
-            "conversion to 4:2:0 10-bit could discard chroma or bit-depth information."
+            "Cannot convert to HEVC: the new video could lose color detail "
+            f"(source format {pixel_format or 'unknown'})."
         )
     frames = None
     if stream.get("field_order") in (None, "unknown") and source is not None:
         frames = video_frame_timings(
             source,
-            label="Checking decoded video field order",
+            label="Checking for interlacing",
             total_frames=frame_count(stream.get("nb_frames")),
             duration_seconds=frame_scan_duration(data),
         )

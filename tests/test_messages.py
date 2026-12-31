@@ -59,12 +59,40 @@ class MessageTests(unittest.TestCase):
                     rf"^Error: Could not read {path}\. It may be damaged or incomplete",
                 )
 
+    def video(self, name: str, *options: str) -> Path:
+        path = self.directory / name
+        ffmpeg("testsrc=s=64x48:d=1", "-c:v", "libx264", *options, path)
+        return path
+
+    def test_refused_conversions_give_the_reason_in_plain_words(self) -> None:
+        color = "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc"
+        for path, reason in (
+            (self.photo, "Only videos can be converted"),
+            (self.video("hdr.mp4", "-vf", color, "-pix_fmt", "yuv420p10le"), "HDR"),
+            (self.video("color.mp4", "-pix_fmt", "yuv444p"), "color detail"),
+        ):
+            with self.subTest(path=path.name):
+                message = self.error("hevc", path)
+                self.assertIn(reason, message)
+                self.assertNotRegex(message, r"(?i)publish|preset|refus|bit-depth|director")
+                self.assertFalse((self.directory / "hevc").exists())
+
     def test_failed_video_in_a_folder_is_named_once(self) -> None:
         broken = self.directory / "broken.mp4"
         broken.write_bytes(b"not a media file")
         result = media("hevc", self.directory)
         failure = next(line for line in result.stderr.splitlines() if line.startswith("Failed: "))
         self.assertEqual(failure.count(str(broken)), 1)
+
+    def test_locked_folder_is_named_once_without_an_error_number(self) -> None:
+        video = self.video("clip.mp4", "-pix_fmt", "yuv420p")
+        self.directory.chmod(0o500)
+        self.addCleanup(self.directory.chmod, 0o700)
+        self.assertEqual(
+            self.error("remux", video),
+            f"Error: Could not use the output folder: {self.directory / 'remux'}: "
+            "Permission denied\n",
+        )
 
     def test_repeating_a_date_gps_or_rotation_keeps_the_original(self) -> None:
         for edit in (("-d", "2026-08-19 14:05"), ("-g", "51.5,12.25"), ("-r", "90")):

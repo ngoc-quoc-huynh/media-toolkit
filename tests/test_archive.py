@@ -726,7 +726,7 @@ class ArchiveMoveTests(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()) as stderr,
         ):
             self.assertEqual(MEDIA.entrypoint(), 1)
-        self.assertIn("not a directory", stderr.getvalue())
+        self.assertIn("not a folder", stderr.getvalue())
         self.assertIn("Failed: 1 file(s)", self.stdout.getvalue())
         self.assertTrue(self.source.exists())
 
