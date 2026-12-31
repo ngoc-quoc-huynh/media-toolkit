@@ -1,0 +1,46 @@
+name: Bug report
+description: Report a problem with Media Toolkit
+labels: [bug]
+body:
+  - type: input
+    attributes:
+      label: Version
+      description: Run `media --version`.
+    validations:
+      required: true
+
+  - type: input
+    attributes:
+      label: Operating system and installation method
+      placeholder: Windows 11, setup file
+    validations:
+      required: true
+
+  - type: input
+    attributes:
+      label: File type and camera or phone (optional)
+      placeholder: MP4 from a Xiaomi phone
+
+  - type: textarea
+    attributes:
+      label: Steps to reproduce
+      description: Include the command with example file names and values.
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: What happened instead?
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: Output (optional)
+      render: text

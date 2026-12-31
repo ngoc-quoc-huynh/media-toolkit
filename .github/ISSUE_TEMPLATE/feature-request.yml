@@ -1,0 +1,15 @@
+name: Feature request
+description: Suggest an improvement to Media Toolkit
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: What problem are you trying to solve?
+    validations:
+      required: true
+
+  - type: textarea
+    attributes:
+      label: What would you like the tool to do?
+    validations:
+      required: true
