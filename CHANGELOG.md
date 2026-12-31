@@ -25,6 +25,7 @@ First release with downloads for Mac (Apple Silicon) and Windows (x64). They inc
 ### Changed
 
 - `media validate`, `media remux` and the checks after `media hevc` are faster.
+- `media hevc` preserves more grain and can use less memory.
 - An edit stops if it would change anything you did not ask for.
 - Copying details to another photo with `-c` no longer changes that photo's colors.
 - Messages and `media --help` use plain words. Errors give the cause instead of an internal command.

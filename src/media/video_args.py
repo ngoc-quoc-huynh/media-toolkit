@@ -95,6 +95,8 @@ HEVC_COLOR_VALUES = {
 HEVC_CRF = 20
 HEVC_PRESET = "slow"
 HEVC_PIXEL_FORMAT = "yuv420p10le"
+# Disable smoothing in x265 4.4+ to preserve grain and reduce memory use.
+HEVC_X265_PARAMS = "no-mcstf=1"
 
 HEVC_SOURCE_PIXEL_FORMATS = frozenset(
     {
@@ -280,6 +282,8 @@ def hevc_arguments(
         HEVC_PRESET,
         "-crf:v:0",
         str(HEVC_CRF),
+        "-x265-params:v:0",
+        HEVC_X265_PARAMS,
         "-pix_fmt:v:0",
         HEVC_PIXEL_FORMAT,
         "-tag:v:0",

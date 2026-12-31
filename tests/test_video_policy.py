@@ -332,6 +332,8 @@ class HevcPolicyTests(unittest.TestCase):
                 "slow",
                 "-crf:v:0",
                 "20",
+                "-x265-params:v:0",
+                "no-mcstf=1",
                 "-pix_fmt:v:0",
                 "yuv420p10le",
                 "-tag:v:0",

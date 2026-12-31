@@ -694,6 +694,8 @@ class VideoIntegrationTests(unittest.TestCase):
                 ["tv", "bt709", "bt709", "bt709", "left"],
             )
             self.assertEqual(streams[1]["codec_name"], "aac")
+            # x265 writes its settings into the video.
+            self.assertTrue(b" no-mcstf " in output.read_bytes())
             VIDEO.verify_files(source, output, max_long_edge=32)
 
     def write_noisy_video(self, path: Path) -> None:

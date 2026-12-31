@@ -11,7 +11,8 @@
 - Prepare media-content changes in sibling temporary files; verify before atomic publication and retain batch rollback.
 - Reject symlink targets, source/output aliases, media-kind mismatches, changed replacement targets, and collisions.
   Require `--force` for existing transform outputs and exclusive publication for new outputs.
-- Keep HEVC fixed at x265 `slow`, CRF 20, 4:2:0 10-bit, and `hvc1`; accept no arbitrary FFmpeg options.
+- Keep HEVC fixed at x265 `slow` without its smoothing filter (`no-mcstf`), CRF 20, 4:2:0 10-bit, and `hvc1`;
+  accept no arbitrary FFmpeg options.
   Re-encode already-HEVC inputs only when a requested resolution limit actually downscales them; never upscale.
   Refuse HDR/Dolby Vision, interlacing, alpha, multiple video streams, malformed rotation, and chroma or bit-depth loss.
   Publish HEVC only if the verified output is smaller than the source.
