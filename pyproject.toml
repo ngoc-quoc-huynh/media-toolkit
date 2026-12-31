@@ -7,8 +7,13 @@ name = "media"
 dynamic = ["version"]
 description = "Safe photo and video metadata preservation around FFmpeg"
 readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE"]
 requires-python = ">=3.14"
 dependencies = []
+
+[project.urls]
+Repository = "https://github.com/ngoc-quoc-huynh/media-toolkit"
 
 [project.scripts]
 media = "media.cli:entrypoint"
