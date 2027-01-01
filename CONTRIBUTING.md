@@ -72,6 +72,9 @@ Both `make check` and `make test` use pytest-xdist to choose the worker count au
 uv installs Ruff, mypy, pytest and pytest-xdist in `.venv` on the first run.
 To run a tool directly, use `uv run --locked ruff check src tests scripts` or `uv run --locked mypy`.
 
+The **Media Toolkit** workflow runs these checks and tests the installed CLI on pull requests
+and every push to `main`. You can also run it manually from GitHub Actions.
+
 | Task | Command |
 | --- | --- |
 | Check formatting, lint and types | `make check_style` |
@@ -118,4 +121,5 @@ Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `typ
 3. Install both files with the [README steps](README.md#install) and convert a video with each.
 4. On GitHub, open the draft under **Releases**, check the notes and publish it.
 
-To test the builds without a release, run **Verify Media Toolkit builds** under **Actions** on GitHub.
+To test the builds without creating a draft, run **Verify Media Toolkit builds** under **Actions**
+on GitHub. Download the Mac archive and Windows installer directly from the run's artifacts.
