@@ -28,7 +28,7 @@ These steps work on Apple Silicon Macs and x64 Linux. Linux also needs a C compi
    ```sh
    mise trust
    mise install
-   uv tool install . --force
+   make install
    media --version
    ```
 
@@ -36,14 +36,14 @@ If `media` is not found, run `uv tool update-shell` and open a new terminal.
 
 ### Use it in other folders
 
-The tools from mise work only in this folder. To use `media` anywhere, install them globally too.
+The repository's mise settings apply only in this folder. To use `media` elsewhere,
+make sure FFmpeg, FFprobe, and ExifTool are on your global `PATH`. For example:
 
 ```sh
 mise use -g ffmpeg exiftool
-brew install bento4
 ```
 
-Bento4 is needed only for videos with camera data, such as those from Xiaomi and GoPro.
+Videos with camera data, such as those from Xiaomi and GoPro, also need Bento4 on your `PATH`.
 
 ## Make a change
 

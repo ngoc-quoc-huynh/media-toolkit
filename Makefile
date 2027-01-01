@@ -21,5 +21,4 @@ macos:
 	PYTHONPATH=src python3 scripts/build_macos.py
 
 install:
-	brew install bento4
 	uv tool install . --force
