@@ -35,7 +35,8 @@
 
 - Add focused synthetic regressions for behavior changes, especially preservation and path safety.
 - Keep personal Xiaomi tests opt-in through `MEDIA_XIAOMI_FIXTURE`; never copy the fixture into this repository.
-- Use tools pinned in `mise.toml`. Before handing off implementation changes, run `make check`.
+- Use mise for Python, uv and media tools. Run Python development tools with `uv run --locked`.
+  Before handing off implementation changes, run `make check`.
 
 ## Documentation and handoff
 

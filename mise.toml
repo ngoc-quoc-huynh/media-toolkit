@@ -8,9 +8,7 @@ locked = true
 
 [tools]
 python = "3.15.3"
-ruff = "0.17.8"
 uv = "0.14.0"
-"pipx:mypy" = "2.5.0"
 
 # The conda-forge build that `ffmpeg` installs encodes HEVC slowly on Macs.
 [tools."github:jellyfin/jellyfin-ffmpeg"]

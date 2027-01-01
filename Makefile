@@ -5,13 +5,13 @@ check: check_style test
 	uv run --locked media --help >/dev/null
 
 check_style:
-	ruff check src tests scripts
-	ruff format --check src tests scripts
-	mypy
+	uv run --locked ruff check src tests scripts
+	uv run --locked ruff format --check src tests scripts
+	uv run --locked mypy
 
 fix_style:
-	ruff check --fix src tests scripts
-	ruff format src tests scripts
+	uv run --locked ruff check --fix src tests scripts
+	uv run --locked ruff format src tests scripts
 
 # Small batches spread slow media tests across workers.
 test:

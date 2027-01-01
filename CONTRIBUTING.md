@@ -69,7 +69,8 @@ Bento4 is needed only for videos with camera data, such as those from Xiaomi and
 
 `make check` runs the style and type checks, the full pytest suite and a CLI smoke test.
 Both `make check` and `make test` use pytest-xdist to choose the worker count automatically (`-n auto`).
-uv installs the locked development dependencies in `.venv` on the first run.
+uv installs Ruff, mypy, pytest and pytest-xdist in `.venv` on the first run.
+To run a tool directly, use `uv run --locked ruff check src tests scripts` or `uv run --locked mypy`.
 
 | Task | Command |
 | --- | --- |
@@ -86,8 +87,11 @@ test when `MEDIA_XIAOMI_FIXTURE` is unset or empty.
 
 ### Update a pinned tool
 
-Python test dependencies are in `pyproject.toml` and pinned in `uv.lock`. Other tools are pinned in
-`mise.toml`. Renovate proposes updates. Before merging, finish them by hand:
+Python development tools are in the `dev` group in `pyproject.toml`. After changing a version,
+run `uv lock` and commit `uv.lock` with the change.
+
+`mise.toml` pins Python, uv and the media tools. Renovate proposes updates. Before merging,
+finish them by hand:
 
 - **qt-faststart, ExifTool and Bento4:** verify the new archives, update their checksums in
   `mise.toml` and run `mise lock`. For Bento4, also update `THIRD_PARTY.md`.
