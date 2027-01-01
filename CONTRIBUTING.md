@@ -76,7 +76,6 @@ uv installs the locked development dependencies in `.venv` on the first run.
 | Run all tests in parallel | `make test` |
 | Run all tests serially | `uv run --locked python -m pytest` |
 | Run one test file | `uv run --locked python -m pytest tests/test_video_probe.py` |
-| Measure branch coverage in one process | `make coverage` |
 | Include the Xiaomi test | `MEDIA_XIAOMI_FIXTURE=/path/to/xiaomi.mp4 make check` |
 
 Tests fail if a tool is missing or if ExifTool, Bento4 or FFmpeg has another version than the pinned

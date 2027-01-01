@@ -1,10 +1,8 @@
 PYTHON ?= python3
-UV_RUN = uv run --locked
 
-.PHONY: check check_style test coverage install macos style
+.PHONY: check check_style test install macos style
 
-check test coverage: export PYTHONWARNINGS = error
-check test coverage: export PYTHONDONTWRITEBYTECODE = 1
+check test: export PYTHONWARNINGS = error
 check: check_style test
 	PYTHONPATH=src $(PYTHON) -m media --help >/dev/null
 
@@ -20,14 +18,10 @@ check_style:
 
 # Small batches spread slow media tests across workers.
 test:
-	$(UV_RUN) python -m pytest -n auto --maxschedchunk=1 -rs
+	uv run --locked python -m pytest -n auto --maxschedchunk=1 -rs
 
 macos:
-	PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src $(PYTHON) scripts/build_macos.py
-
-coverage:
-	$(UV_RUN) coverage run --branch --source=src/media -m pytest -rs
-	$(UV_RUN) coverage report --show-missing --skip-covered
+	PYTHONPATH=src $(PYTHON) scripts/build_macos.py
 
 install:
 	brew install bento4
