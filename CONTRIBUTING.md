@@ -61,7 +61,7 @@ Bento4 is needed only for videos with camera data, such as those from Xiaomi and
 5. Format the code, then run the same checks as CI.
 
    ```sh
-   make style
+   make fix_style
    make check
    ```
 
@@ -73,13 +73,16 @@ uv installs the locked development dependencies in `.venv` on the first run.
 
 | Task | Command |
 | --- | --- |
+| Check formatting, lint and types | `make check_style` |
+| Apply Ruff fixes and formatting | `make fix_style` |
 | Run all tests in parallel | `make test` |
-| Run all tests serially | `uv run --locked python -m pytest` |
-| Run one test file | `uv run --locked python -m pytest tests/test_video_probe.py` |
+| Run all tests serially | `uv run --locked pytest` |
+| Run one test file | `uv run --locked pytest tests/test_video_probe.py` |
 | Include the Xiaomi test | `MEDIA_XIAOMI_FIXTURE=/path/to/xiaomi.mp4 make check` |
 
 Tests fail if a tool is missing or if ExifTool, Bento4 or FFmpeg has another version than the pinned
-one. Only the Xiaomi test may be skipped, because it needs a real video from a Xiaomi phone.
+one. Pytest fails the run if a test or module skips. The only exception is the real Xiaomi video
+test when `MEDIA_XIAOMI_FIXTURE` is unset or empty.
 
 ### Update a pinned tool
 
