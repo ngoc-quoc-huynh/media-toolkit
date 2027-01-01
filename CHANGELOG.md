@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [4.0.0] - 2027-01-01
+
 First release with downloads for Mac (Apple Silicon) and Windows (x64). They include everything
 `media` needs.
 
