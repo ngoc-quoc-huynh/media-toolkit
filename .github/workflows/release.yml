@@ -1,4 +1,4 @@
-name: Verify Media Toolkit builds
+name: Release
 
 on:
   workflow_dispatch:

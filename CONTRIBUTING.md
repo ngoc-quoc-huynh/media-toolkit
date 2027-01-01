@@ -121,5 +121,5 @@ Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `typ
 3. Install both files with the [README steps](README.md#install) and convert a video with each.
 4. On GitHub, open the draft under **Releases**, check the notes and publish it.
 
-To test the builds without creating a draft, run **Verify Media Toolkit builds** under **Actions**
-on GitHub. Download the Mac archive and Windows installer directly from the run's artifacts.
+To test the builds without creating a draft, run **Release** under **Actions** on GitHub.
+Download the Mac archive and Windows installer directly from the run's artifacts.

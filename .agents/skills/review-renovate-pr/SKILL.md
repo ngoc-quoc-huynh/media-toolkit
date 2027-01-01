@@ -35,7 +35,7 @@ CI does not cover these, so a green PR can still break them.
 | Bento4 | The PR changes only `version` in `mise.toml`. The rest must follow: all platform checksums, `mise lock`, and `THIRD_PARTY.md`. |
 | FFmpeg | `mise.toml` has three entries, updated by separate PRs: Jellyfin's build for development, CI, and the Mac download, Gyan's build for the Windows download, and the FFmpeg source for qt-faststart. Windows does not use Jellyfin's build because it contains fdk-aac. Compare the x265 versions and what changed in its `slow` preset, and keep `THIRD_PARTY.md` and `scripts/ffmpeg-notices.txt` current. |
 | `mise.lock`, including "lock file maintenance" | These PRs merge by themselves once CI passes, and they can replace a download without a version change. List every changed URL or checksum. |
-| Anything bundled in the downloads, including Python | The Mac and Windows builds run only for a release or when started by hand. Ask the user to run **Actions → Verify Media Toolkit builds** on the branch. |
+| Anything bundled in the downloads, including Python | The Mac and Windows builds run only for a release or when started by hand. Ask the user to run **Actions → Release** on the branch. |
 
 ## Report
 
