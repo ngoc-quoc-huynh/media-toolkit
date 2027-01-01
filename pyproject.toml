@@ -9,7 +9,7 @@ description = "Media Toolkit for inspecting, editing and converting photos and v
 readme = "README.md"
 license = "BSD-3-Clause"
 license-files = ["LICENSE"]
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = []
 
 [dependency-groups]
@@ -43,13 +43,13 @@ where = ["src"]
 version = {attr = "media.__version__"}
 
 [tool.mypy]
-python_version = "3.14"
+python_version = "3.15"
 files = ["src"]
 check_untyped_defs = true
 warn_unused_ignores = true
 
 [tool.ruff]
-target-version = "py314"
+target-version = "py315"
 line-length = 100
 
 [tool.ruff.lint]

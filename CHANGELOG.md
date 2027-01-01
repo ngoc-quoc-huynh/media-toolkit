@@ -15,6 +15,7 @@ First release with downloads for Mac (Apple Silicon) and Windows (x64). They inc
 - `media FILE` and `media inspect FILE` show a short list in plain words. Add `--all` to
   `media inspect` for everything.
 - Converting a folder returns exit code 1 if a video failed, instead of 0.
+- Running `media` from source needs Python 3.15 or newer, instead of 3.14.
 
 ### Added
 
