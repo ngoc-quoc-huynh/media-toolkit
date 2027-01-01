@@ -478,7 +478,7 @@ def ffmpeg_transform(
     stage("Preserving metadata...")
     copy_metadata_with_exiftool(source, temporary)
     baseline = restore_camera_atoms(source, temporary) if camera_atoms else None
-    apply_overrides(temporary, overrides, direct_edit=False)
+    apply_overrides(temporary, overrides)
     if baseline is not None:
         verify_final_atoms(source, temporary, baseline, overrides)
     return expected_dimensions
@@ -867,7 +867,7 @@ def prepare_edit(path_value: str | Path, overrides: Overrides) -> PreparedEdit:
     temporary = temporary_output(path)
     try:
         shutil.copy2(path, temporary)
-        apply_overrides(temporary, overrides, direct_edit=False)
+        apply_overrides(temporary, overrides)
         errors = compare_metadata(path, temporary, overrides, mode="edit")
         if errors:
             raise MediaError(

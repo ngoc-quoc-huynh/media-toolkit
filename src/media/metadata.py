@@ -405,10 +405,10 @@ def replace_location_coordinates(value: str, latitude: str, longitude: str) -> s
     return re.sub(r"\bLon=[^ ]+", f"Lon={longitude}", value, count=1)
 
 
-def exif_write_base(direct_edit: bool) -> list[str]:
+def exif_write_base() -> list[str]:
     return [
         require_tool("exiftool"),
-        "-overwrite_original_in_place" if direct_edit else "-overwrite_original",
+        "-overwrite_original",
         "-P",
         "-api",
         "LargeFileSupport=1",
@@ -510,13 +510,13 @@ def tag_override_arguments(overrides: Overrides) -> list[str]:
     return arguments
 
 
-def apply_overrides(path: Path, overrides: Overrides, *, direct_edit: bool) -> None:
+def apply_overrides(path: Path, overrides: Overrides) -> None:
     validate_overrides(overrides)
     if not overrides.requested:
         return
     kind = media_kind(path)
     before = exif_json(path)
-    command = exif_write_base(direct_edit)
+    command = exif_write_base()
     if overrides.rotation is not None:
         command.extend(image_rotation_arguments(path, overrides.rotation))
     if overrides.gps is not None:
@@ -773,7 +773,7 @@ def _run_metadata_write(command: list[str], operation: str) -> None:
 def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
     kind = media_kind(target)
     geometry = image_geometry(target) if kind == "image" else None
-    cleanup = exif_write_base(False)
+    cleanup = exif_write_base()
     if kind == "image":
         cleanup.extend(
             [
@@ -802,7 +802,7 @@ def copy_metadata_with_exiftool(source: Path, target: Path) -> None:
     cleanup.append(str(target))
     _run_metadata_write(cleanup, "cleanup")
 
-    command = [*exif_write_base(False), "-TagsFromFile", str(source)]
+    command = [*exif_write_base(), "-TagsFromFile", str(source)]
     if geometry is not None:
         command.extend(
             [
