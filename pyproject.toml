@@ -20,6 +20,9 @@ dev = [
     "ruff>=0.17.8",
 ]
 
+[tool.uv]
+exclude-newer = "3 days"
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
