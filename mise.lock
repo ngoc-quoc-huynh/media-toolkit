@@ -108,12 +108,6 @@ url = "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz"
 checksum = "sha256:1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433"
 url = "https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz"
 
-[[tools."pipx:coverage"]]
-version = "7.18.1"
-backend = "pipx:coverage"
-specifiers = ["7.18.1"]
-uv = { path = ".mise/locks/pipx-coverage/7.18.1", digest = "sha256:c75524b2f23ffb6a2ec9125ca6bf16073b80ec49dc8655c192b230593a9e4b34" }
-
 [[tools."pipx:mypy"]]
 version = "2.5.0"
 backend = "pipx:mypy"

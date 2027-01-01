@@ -67,10 +67,16 @@ Bento4 is needed only for videos with camera data, such as those from Xiaomi and
 
 ### Test commands
 
+`make check` runs the style and type checks, the full pytest suite and a CLI smoke test.
+Both `make check` and `make test` use pytest-xdist to choose the worker count automatically (`-n auto`).
+uv installs the locked development dependencies in `.venv` on the first run.
+
 | Task | Command |
 | --- | --- |
-| Run one test file | `PYTHONPATH=src python -m unittest discover -s tests -p 'test_video_probe.py'` |
-| Show test coverage | `make coverage` |
+| Run all tests in parallel | `make test` |
+| Run all tests serially | `uv run --locked python -m pytest` |
+| Run one test file | `uv run --locked python -m pytest tests/test_video_probe.py` |
+| Measure branch coverage in one process | `make coverage` |
 | Include the Xiaomi test | `MEDIA_XIAOMI_FIXTURE=/path/to/xiaomi.mp4 make check` |
 
 Tests fail if a tool is missing or if ExifTool, Bento4 or FFmpeg has another version than the pinned
@@ -78,8 +84,8 @@ one. Only the Xiaomi test may be skipped, because it needs a real video from a X
 
 ### Update a pinned tool
 
-Every tool version is in `mise.toml`, for all systems and for the downloads. Renovate proposes the
-updates. Before merging, finish them by hand:
+Python test dependencies are in `pyproject.toml` and pinned in `uv.lock`. Other tools are pinned in
+`mise.toml`. Renovate proposes updates. Before merging, finish them by hand:
 
 - **qt-faststart, ExifTool and Bento4:** verify the new archives, update their checksums in
   `mise.toml` and run `mise lock`. For Bento4, also update `THIRD_PARTY.md`.
